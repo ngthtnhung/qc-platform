@@ -1,7 +1,7 @@
 /**
  * Chạy script Playwright của một lần thực thi đã được QC duyệt. Port từ apps/launcher/task-runner.js, giữ nguyên API cho script:
  *   page, ctx, step(tên, fn), assert(điều kiện, thông báo), pickOption(locator, 'khóa', giáTrịTùyChọn), attachFiles(input, 'khóa')
- *   ctx = { username, startUrl, testPrefix, params, log, has, val, list }
+ *   ctx = { username, startUrl, testPrefix, params, log, has, val, list, collapseMenu }
  *
  * AN TOÀN: `vm` chỉ là hàng rào chống lỗi vô ý, KHÔNG phải ranh giới bảo mật. Kiểm soát thật:
  *  1. server chỉ giao code đã được QC duyệt (APPROVED) kèm sha256;
@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import vm from "node:vm";
+import { collapseMenu, type MenuPage } from "./menu.js";
 
 export const TIMEOUT_MS = 120_000;
 
@@ -118,6 +119,8 @@ export async function runScript(opts: {
     has,
     val: (key: string, dflt = "") => (has(key) ? String(opts.params[key]).trim() : dflt),
     list: (key: string) => splitList(opts.params[key]),
+    // Thu gọn thanh menu trái nổi đè lên nội dung sau khi bấm menu (xem src/menu.ts)
+    collapseMenu: () => collapseMenu(opts.page as MenuPage),
   };
 
   const pickOption = async (options: LocatorLike, key: string, want?: string) => {
