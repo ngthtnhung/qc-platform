@@ -119,6 +119,20 @@ def cmd_import_automation(args: argparse.Namespace) -> int:
     return 0 if not rep.errors else 2
 
 
+def cmd_dedupe_automation(args: argparse.Namespace) -> int:
+    from app.domains.automation import dedupe
+
+    with session_scope() as s:
+        rep = dedupe.plan(s)
+        if args.apply:
+            dedupe.apply(s, rep)
+            s.commit()
+    print(("[ÁP DỤNG] " if args.apply else "[CHẠY KHÔ] ") + json.dumps(rep.summary(), ensure_ascii=False))
+    for line in rep.lines:
+        print("  -", line)
+    return 0
+
+
 def cmd_import_functions(args: argparse.Namespace) -> int:
     from app.domains.sources import ingest
 
@@ -161,6 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--legacy-db")
     a.add_argument("--apply", action="store_true")
     a.set_defaults(fn=cmd_import_automation)
+    d = sub.add_parser("dedupe-automation")
+    d.add_argument("--apply", action="store_true")
+    d.set_defaults(fn=cmd_dedupe_automation)
     f = sub.add_parser("import-functions")
     f.add_argument("--source", required=True)
     f.add_argument("--apply", action="store_true")
