@@ -390,6 +390,7 @@ export type TaskParam = {
   options?: string[];
   auto: boolean;
   fallback?: "first" | "random";
+  numbered?: boolean;
 };
 export type ExpectedCriterion = {
   id: string;
@@ -431,8 +432,19 @@ export type LastFailedExecution = {
   log_tail: string[];
   finished_at?: string | null;
 };
+export type LastRunInfo = {
+  id: string;
+  status: "PASSED" | "FAILED" | "CANCELLED" | string;
+  error?: string;
+  failed_step?: string;
+  batch_id?: string | null;
+  finished_at?: string | null;
+};
 export type AutoTask = {
   id: string;
+  flow_task_id?: string | null;
+  case_count?: number;
+  last_run?: LastRunInfo | null;
   name: string;
   case_code?: string;
   case_type?: string;

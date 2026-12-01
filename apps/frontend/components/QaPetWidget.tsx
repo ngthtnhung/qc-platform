@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { maxFinishedAt, pickNewRuns, runNoticeText, runResultsUrl, type RunDone } from "@/lib/runNotice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, clearStoredApiError, clearTransientDataErrors, readStoredApiErrors, type ApiErrorEventDetail } from "@/lib/api";
 import {
@@ -70,6 +72,7 @@ export type PetPulse = {
     incomplete_bugs: number;
   };
   checked_at: string;
+  runs_done?: RunDone[];
 };
 
 type CatAction = "typing" | "coffee" | "hero" | "sleep" | "happy" | "tired";
@@ -99,6 +102,8 @@ const ALERTED_KEYS_STORAGE = "qc_pet_alerted_keys";
 const FIRED_REM_KEY = "qc_pet_fired_reminders";
 const BUGS_LAST_SEEN_KEY = "qc_bugs_last_seen_at";
 const PET_POS_KEY = "qc_pet_position";
+const RUNS_SEEN_AT_KEY = "qc_runs_seen_at";
+const RUNS_SEEN_KEYS = "qc_runs_seen_keys";
 const MENTION_WINDOW_MS = 30 * 60 * 1000; // 30 phút gần đây
 
 function getStringSet(key: string): Set<string> {
@@ -181,6 +186,8 @@ type BubbleItem = {
   actor?: string;
   module?: string;
   url: string;
+  /** Đường dẫn nội bộ trong app (điều hướng bằng router.push, không mở tab mới). */
+  route?: string;
   createdAt?: string;
 };
 
@@ -192,7 +199,8 @@ type ReportStats = {
 };
 
 type BubbleState = {
-  kind: "report" | "alert" | "quip" | "missing_key" | "integration_error" | "data_error";
+  kind: "report" | "alert" | "quip" | "missing_key" | "integration_error" | "data_error" | "run_done";
+  runFailed?: boolean;
   title: string;
   text?: string;
   actor?: string;
@@ -376,6 +384,7 @@ export function QaPetWidget({
   const [isDragging, setIsDragging] = useState(false);
   const [dragTilt, setDragTilt] = useState(0);
   const [pokeKey, setPokeKey] = useState(0);
+  const router = useRouter();
 
   // Tự động chọn hướng hiển thị bong bóng để không bao giờ bị che khuất ở mép trái / mép trên màn hình
   const updateBubbleDirection = useCallback(() => {
@@ -511,6 +520,15 @@ export function QaPetWidget({
         const since = typeof window !== "undefined" ? window.localStorage.getItem(BUGS_LAST_SEEN_KEY) || "" : "";
         const qs = new URLSearchParams();
         if (since) qs.set("since", since);
+        let runsSince = "";
+        try {
+          runsSince = window.localStorage.getItem(RUNS_SEEN_AT_KEY) || "";
+          if (!runsSince) {
+            runsSince = new Date().toISOString();
+            window.localStorage.setItem(RUNS_SEEN_AT_KEY, runsSince);
+          }
+        } catch { /* ignore */ }
+        if (runsSince) qs.set("runs_since", runsSince);
         if (force) qs.set("force", "true");
         const data = await api<PetPulse>(`/sources/pet-pulse?${qs.toString()}`);
         pulseRef.current = data;
@@ -532,6 +550,8 @@ export function QaPetWidget({
 
         const alerted = getStringSet(ALERTED_KEYS_STORAGE);
         const nowMs = Date.now();
+        const runsSeen = getStringSet(RUNS_SEEN_KEYS);
+        const freshRuns = pickNewRuns(data.runs_done || [], runsSeen);
 
         const freshBugs = cfg.alertUncheckedBug
           ? (data.unchecked_bugs || []).filter((b) => !alerted.has(`bug:${b.id}`))
@@ -559,6 +579,28 @@ export function QaPetWidget({
             focusKey: diag.focusKey,
             issueFp: diag.fp,
             issueLines: diag.lines,
+          });
+        } else if (freshRuns.length > 0) {
+          for (const r of freshRuns) runsSeen.add(`${r.key}@${r.finished_at}`);
+          saveStringSet(RUNS_SEEN_KEYS, runsSeen);
+          try {
+            window.localStorage.setItem(RUNS_SEEN_AT_KEY, maxFinishedAt(freshRuns, runsSince));
+          } catch { /* ignore */ }
+          const anyFailed = freshRuns.some((r) => r.failed > 0);
+          setAction(anyFailed ? "tired" : "happy");
+          setBubble({
+            kind: "run_done",
+            runFailed: anyFailed,
+            title: freshRuns.length === 1 ? "Chạy script xong" : `Chạy script xong (${freshRuns.length})`,
+            text: freshRuns.length === 1 ? runNoticeText(freshRuns[0]) : `Có ${freshRuns.length} lượt chạy script vừa xong.`,
+            items: freshRuns.map((r) => ({
+              id: `run:${r.key}`,
+              title: runNoticeText(r),
+              subtitle: r.failed > 0 ? "Có lỗi, bấm để xem kết quả" : "Tất cả đạt",
+              url: "",
+              route: runResultsUrl(r),
+              createdAt: r.finished_at,
+            })),
           });
         } else if (freshBugs.length > 0) {
           for (const b of freshBugs) alerted.add(`bug:${b.id}`);
@@ -695,6 +737,8 @@ export function QaPetWidget({
   const displayAction: CatAction =
     bubble?.kind === "missing_key" || bubble?.kind === "integration_error" || bubble?.kind === "data_error"
       ? "tired"
+      : bubble?.kind === "run_done"
+        ? (bubble.runFailed ? "tired" : "happy")
       : bubble?.kind === "alert"
         ? "hero"
         : meowFlash || bubble?.kind === "quip"
@@ -721,7 +765,7 @@ export function QaPetWidget({
           }}
           title={activeDiag.lines.join("\n")}
         >
-          {activeDiag.kind === "integration_error" ? "🔑 Thiếu/hết hạn Token · Cài đặt →" : "⚠️ Lỗi tải dữ liệu · Kiểm tra →"}
+          {activeDiag.kind === "integration_error" ? "🔑 Thiếu/hết hạn Token · Cài đặt" : "⚠️ Lỗi tải dữ liệu · Kiểm tra"}
         </Link>
       )}
       {cfg.visible && (
@@ -730,9 +774,9 @@ export function QaPetWidget({
             <div
               className={`qa-pet-bubble align-${bubbleAlign.horiz} pos-${bubbleAlign.vert}`}
               role="status"
-              style={{ borderColor: (bubble.kind === "integration_error" || bubble.kind === "data_error") ? "var(--bad)" : colors.ear }}
+              style={{ borderColor: (bubble.kind === "integration_error" || bubble.kind === "data_error" || (bubble.kind === "run_done" && bubble.runFailed)) ? "var(--bad)" : bubble.kind === "run_done" ? "var(--ok)" : colors.ear }}
             >
-              <div className="qa-pet-bubble-head" style={{ color: (bubble.kind === "integration_error" || bubble.kind === "data_error") ? "var(--bad)" : colors.accent }}>
+              <div className="qa-pet-bubble-head" style={{ color: (bubble.kind === "integration_error" || bubble.kind === "data_error" || (bubble.kind === "run_done" && bubble.runFailed)) ? "var(--bad)" : bubble.kind === "run_done" ? "var(--ok)" : colors.accent }}>
                 <span>{bubble.title}</span>
                 <button
                   type="button"
@@ -741,9 +785,9 @@ export function QaPetWidget({
                     setBubble(null);
                   }}
                   aria-label="Đóng"
-                  style={{ border: 0, background: "transparent", cursor: "pointer", padding: "0 2px", fontSize: 12, color: "var(--muted)" }}
+                  style={{ border: 0, background: "transparent", cursor: "pointer", padding: "0 2px", fontSize: 12, color: "var(--muted)", whiteSpace: "nowrap" }}
                 >
-                  ✕
+                  Đóng
                 </button>
               </div>
 
@@ -780,7 +824,7 @@ export function QaPetWidget({
                 <div className="pet-missing-hint">
                   🔑 Thiếu/lỗi: {bubble.missingKeys.map((k) => MISSING_LABELS[k] || k).join(", ")}.{" "}
                   <Link href="/settings?tab=integrations" onClick={() => setBubble(null)}>
-                    Cài đặt →
+                    Cài đặt
                   </Link>
                 </div>
               )}
@@ -798,7 +842,7 @@ export function QaPetWidget({
                       className="btn sm primary"
                       onClick={() => setBubble(null)}
                     >
-                      Cập nhật tại Cài đặt →
+                      Cập nhật tại Cài đặt
                     </Link>
                     <button
                       type="button"
@@ -824,10 +868,24 @@ export function QaPetWidget({
                     Mở task
                   </a>
                 )}
-                {bubble.kind === "alert" && bubble.items.length > 1 && (
+                {bubble.kind === "run_done" && bubble.items.length === 1 && bubble.items[0].route && (
                   <button
                     type="button"
                     className="sm primary"
+                    style={{ whiteSpace: "nowrap" }}
+                    onClick={() => {
+                      router.push(bubble.items[0].route as string);
+                      setBubble(null);
+                    }}
+                  >
+                    Xem kết quả
+                  </button>
+                )}
+                {(bubble.kind === "alert" || bubble.kind === "run_done") && bubble.items.length > 1 && (
+                  <button
+                    type="button"
+                    className="sm primary"
+                    style={{ whiteSpace: "nowrap" }}
                     onClick={() => {
                       setPopup(bubble);
                       setBubble(null);
@@ -974,7 +1032,7 @@ export function QaPetWidget({
           <div className="modal-box" style={{ maxWidth: 560, width: "92vw" }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <strong>{popup.title}</strong>
-              <button type="button" className="sm" onClick={() => setPopup(null)}>✕</button>
+              <button type="button" className="sm" style={{ whiteSpace: "nowrap" }} onClick={() => setPopup(null)}>Đóng</button>
             </div>
             <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {popup.items.map((it) => {
@@ -982,10 +1040,16 @@ export function QaPetWidget({
                 return (
                   <a
                     key={it.id}
-                    href={it.url || "#"}
-                    target={it.url ? "_blank" : undefined}
+                    href={it.route || it.url || "#"}
+                    target={!it.route && it.url ? "_blank" : undefined}
                     rel="noopener noreferrer"
-                    onClick={() => setPopup(null)}
+                    onClick={(e) => {
+                      if (it.route) {
+                        e.preventDefault();
+                        router.push(it.route);
+                      }
+                      setPopup(null);
+                    }}
                     style={{
                       display: "block",
                       padding: "10px 12px",

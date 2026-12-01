@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   api,
@@ -139,6 +139,10 @@ function AutomationContent() {
 
   // Chi tiết lần chạy
   const [detailId, setDetailId] = useState<string | null>(null);
+  const batchId = searchParams.get("batch") || "";
+  const openParam = searchParams.get("open") || "";
+  const [batchExecs, setBatchExecs] = useState<Execution[]>([]);
+  const openedRef = useRef("");
   const [drawerTask, setDrawerTask] = useState<DrawerTask | null>(null);
 
   // Tab Chạy kịch bản (Run Suite / Test Case)
@@ -205,6 +209,36 @@ function AutomationContent() {
     }
   }, [searchParams]);
 
+  const loadBatch = useCallback(async () => {
+    if (!batchId) {
+      setBatchExecs([]);
+      return;
+    }
+    try {
+      const rows = await api<Execution[]>(`/automation/executions?batch_id=${encodeURIComponent(batchId)}&limit=200`);
+      const list = Array.isArray(rows) ? rows : [];
+      list.sort((a, b) => (a.queued_at || "").localeCompare(b.queued_at || ""));
+      setBatchExecs(list);
+    } catch {
+      /* giữ dữ liệu cũ */
+    }
+  }, [batchId]);
+
+  useEffect(() => {
+    void loadBatch();
+    if (!batchId) return;
+    const t = setInterval(() => void loadBatch(), 5000);
+    return () => clearInterval(t);
+  }, [loadBatch, batchId]);
+
+  // Tự mở popup kết quả đúng 1 lần cho id trong ?open=
+  useEffect(() => {
+    if (openParam && openedRef.current !== openParam) {
+      openedRef.current = openParam;
+      setDetailId(openParam);
+    }
+  }, [openParam]);
+
   const stagingEnvIds = useMemo(
     () => new Set(envs.filter((e) => e.type === "STAGING" && e.is_active).map((e) => e.id)),
     [envs],
@@ -240,7 +274,8 @@ function AutomationContent() {
 
   const filteredRuns = useMemo(() => {
     const kw = runsQ.trim().toLowerCase();
-    return (overview?.recent_runs || []).filter((ex) => {
+    const base = batchId ? batchExecs : overview?.recent_runs || [];
+    return base.filter((ex) => {
       if (sourceFilter && (ex.module_code || "").toUpperCase() !== sourceFilter) return false;
       if (statusFilter && ex.status !== statusFilter) return false;
       if (kw) {
@@ -249,7 +284,7 @@ function AutomationContent() {
       }
       return true;
     });
-  }, [overview, sourceFilter, statusFilter, runsQ]);
+  }, [overview, batchId, batchExecs, sourceFilter, statusFilter, runsQ]);
 
   const filteredRunnableTasks = useMemo(() => {
     if (!sourceFilter) return runnableTasks;
@@ -321,16 +356,16 @@ function AutomationContent() {
           <h2 style={{ margin: 0 }}>Thực thi &amp; Báo cáo Automation</h2>
           {sourceFilter && (
             <button type="button" className="sm" onClick={() => setSourceFilter("")}>
-              Đang lọc Module: <b>{sourceFilter}</b> ✕
+              Đang lọc Module: <b>{sourceFilter}</b> (bỏ lọc)
             </button>
           )}
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <button type="button" className="sm" onClick={() => router.push("/test-cases")}>
-            📋 Kho Test Case
+          <button type="button" className="sm" style={{ whiteSpace: "nowrap" }} onClick={() => router.push("/test-cases")}>
+            Kho Test Case
           </button>
-          <button type="button" className="primary sm" onClick={() => setTab("run")}>
-            ▶ Chạy kịch bản mới
+          <button type="button" className="primary sm" style={{ whiteSpace: "nowrap" }} onClick={() => setTab("run")}>
+            Chạy kịch bản mới
           </button>
         </div>
       </div>
@@ -403,7 +438,7 @@ function AutomationContent() {
             onClick={() => setSourcePage((p) => Math.max(0, p - 1))}
             aria-label="Trang Module trước"
           >
-            ←
+            Trước
           </button>
           <span>{safeSourcePage + 1}/{totalSourcePages}</span>
           <button
@@ -412,7 +447,7 @@ function AutomationContent() {
             onClick={() => setSourcePage((p) => Math.min(totalSourcePages - 1, p + 1))}
             aria-label="Trang Module tiếp"
           >
-            →
+            Sau
           </button>
         </div>
       </div>
@@ -463,7 +498,7 @@ function AutomationContent() {
                       onClick={() => setOpenMenuSource((cur) => (cur === src.source_code ? null : src.source_code))}
                       aria-label={`Menu module ${src.source_code}`}
                     >
-                      ≡
+                      Menu
                     </button>
                     {openMenuSource === src.source_code && (
                       <div
@@ -491,7 +526,7 @@ function AutomationContent() {
                             setOpenMenuSource(null);
                           }}
                         >
-                          ▶ Chạy kịch bản module này
+                          Chạy kịch bản module này
                         </button>
                         <button
                           type="button"
@@ -499,7 +534,7 @@ function AutomationContent() {
                           style={{ justifyContent: "flex-start" }}
                           onClick={() => router.push("/test-cases")}
                         >
-                          📋 Mở Kho Test Case
+                          Mở Kho Test Case
                         </button>
                       </div>
                     )}
@@ -571,7 +606,7 @@ function AutomationContent() {
           Lịch sử Test Runs · {filteredRuns.length}
         </button>
         <button type="button" className={tab === "run" ? "active" : ""} onClick={() => setTab("run")}>
-          ▶ Chạy kịch bản trên Staging · {filteredRunnableTasks.length}
+          Chạy kịch bản trên Staging · {filteredRunnableTasks.length}
         </button>
         <button type="button" className={tab === "schedules" ? "active" : ""} onClick={() => setTab("schedules")}>
           Lịch chạy định kỳ · {schedules.length}
@@ -605,9 +640,28 @@ function AutomationContent() {
             </select>
           </div>
 
+          {batchId && (
+            <div className="row" style={{ gap: 10, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                type="button"
+                className="sm"
+                style={{ whiteSpace: "nowrap" }}
+                title="Bỏ lọc theo lô chạy"
+                onClick={() => router.replace("/automation?tab=runs")}
+              >
+                Lô chạy: <b>{batchExecs[0]?.task_name || "script"}</b> · {batchExecs.length} lần (bỏ lọc)
+              </button>
+              <span style={{ fontSize: 13 }}>
+                {batchExecs.length} lần: <b style={{ color: "var(--ok)" }}>{batchExecs.filter((x) => x.status === "PASSED").length} đạt</b>,{" "}
+                <b style={{ color: "var(--bad)" }}>{batchExecs.filter((x) => x.status === "FAILED").length} lỗi</b>
+                {batchExecs.some((x) => x.status === "QUEUED" || x.status === "CLAIMED" || x.status === "RUNNING") ? " (còn lượt đang chạy)" : ""}
+              </span>
+            </div>
+          )}
+
           {filteredRuns.length === 0 ? (
             <div className="empty" style={{ padding: 24 }}>
-              Chưa có lượt chạy nào. Chuyển sang tab <b>▶ Chạy kịch bản trên Staging</b> để chạy thử Test Case ngay.
+              Chưa có lượt chạy nào. Chuyển sang tab <b>Chạy kịch bản trên Staging</b> để chạy thử Test Case ngay.
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>
@@ -633,7 +687,7 @@ function AutomationContent() {
                           <div className="row" style={{ gap: 6, alignItems: "center" }}>
                             {ex.is_login_run ? (
                               <>
-                                <span className="badge ai">🔑 Đăng nhập</span>
+                                <span className="badge ai">Đăng nhập</span>
                                 {ex.login_target_url ? (
                                   <a
                                     href={ex.login_target_url}
@@ -641,7 +695,7 @@ function AutomationContent() {
                                     rel="noopener noreferrer"
                                     style={{ fontWeight: 600 }}
                                   >
-                                    {ex.task_name || "Đăng nhập tự động"} ↗
+                                    {ex.task_name || "Đăng nhập tự động"}
                                   </a>
                                 ) : (
                                   <a href="/environments" style={{ fontWeight: 600 }}>
@@ -718,14 +772,15 @@ function AutomationContent() {
                         <td className="muted" style={{ fontSize: 12 }}>{formatDateBadge(ex.queued_at)}</td>
                         <td>
                           <div className="row" style={{ gap: 4 }}>
-                            <button type="button" className="sm" onClick={() => setDetailId(ex.id)}>Kết quả</button>
+                            <button type="button" className="sm" style={{ whiteSpace: "nowrap" }} onClick={() => setDetailId(ex.id)}>Kết quả</button>
                             {(ex.status === "QUEUED" || ex.status === "RUNNING") && (
                               <button
                                 type="button"
                                 className="sm danger"
+                                style={{ whiteSpace: "nowrap" }}
                                 onClick={() => void api(`/automation/executions/${ex.id}/cancel`, { method: "POST" }).then(loadAll)}
                               >
-                                Hủy
+                                Hủy chạy
                               </button>
                             )}
                           </div>
@@ -789,7 +844,7 @@ function AutomationContent() {
                         <button
                           type="button"
                           className={`choice-chip${checked ? " active" : ""}`}
-                          style={{ padding: "3px 9px", fontSize: 11.5 }}
+                          style={{ padding: "3px 9px", fontSize: 11.5, whiteSpace: "nowrap" }}
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedTaskIds((prev) =>
@@ -797,7 +852,7 @@ function AutomationContent() {
                             );
                           }}
                         >
-                          {checked ? "✓ Chọn" : "+"}
+                          {checked ? "Đã chọn" : "Chọn"}
                         </button>
                         <div className="grow" style={{ minWidth: 0 }}>
                           <div className="row" style={{ gap: 6, alignItems: "center" }}>
@@ -858,7 +913,7 @@ function AutomationContent() {
                 <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
                   <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
                     <strong style={{ fontSize: 12.5 }}>Tham số của {focusedTask.case_code || focusedTask.name}</strong>
-                    <a href={`/test-cases?case_id=${focusedTask.id}`} style={{ fontSize: 12 }}>Mở Studio sửa code ↗</a>
+                    <a href={`/test-cases?case_id=${focusedTask.id}`} style={{ fontSize: 12 }}>Mở Studio sửa code</a>
                   </div>
                   {focusedTask.required_roles?.length > 0 && (
                     <div className="muted" style={{ fontSize: 11.5, marginBottom: 6 }}>
@@ -894,7 +949,7 @@ function AutomationContent() {
                   disabled={running || stagingAccounts.length === 0 || (selectedTaskIds.length === 0 && !focusedTask)}
                   onClick={() => void queueSelectedRuns()}
                 >
-                  {running ? "Đang xếp hàng…" : `▶ Thực thi ${selectedTaskIds.length || (focusedTask ? 1 : 0)} kịch bản · ${runCount} lượt`}
+                  {running ? "Đang xếp hàng…" : `Thực thi ${selectedTaskIds.length || (focusedTask ? 1 : 0)} kịch bản · ${runCount} lượt`}
                 </button>
               </div>
             </div>
@@ -934,7 +989,7 @@ function AutomationContent() {
               </select>
             </div>
             <button type="button" className="primary" disabled={!schedTaskId} onClick={() => void createNewSchedule()}>
-              + Tạo lịch
+              Tạo lịch
             </button>
           </div>
           {schedMsg && <div className="err" style={{ marginBottom: 10 }}>{schedMsg}</div>}
@@ -997,9 +1052,14 @@ function AutomationContent() {
       {/* Modal nhật ký chạy thời gian thực */}
       <LiveRunModal
         executionId={detailId}
+        siblings={batchId ? batchExecs : undefined}
+        onSwitch={(id) => setDetailId(id)}
         onClose={() => setDetailId(null)}
         onOpenStudio={(tid, eid) => router.push(`/test-cases?case_id=${encodeURIComponent(tid)}&fix_exec=${encodeURIComponent(eid)}`)}
-        onFinished={() => void loadAll()}
+        onFinished={() => {
+          void loadAll();
+          void loadBatch();
+        }}
       />
 
       {drawerTask && <TaskDrawer task={drawerTask} onClose={() => setDrawerTask(null)} />}

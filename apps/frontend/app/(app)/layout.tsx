@@ -31,7 +31,7 @@ const NAV_GROUPS = [
   {
     title: "Kiểm thử tự động",
     items: [
-      { href: "/test-cases", label: "Kho Test Case", tip: "Quản lý Test Case theo Module & Cây thư mục, dùng AI sinh Test Case từ Bug / Task Function và sinh Test Script Playwright ánh xạ từng bước" },
+      { href: "/test-cases", label: "Kho test case & test script", tip: "Mỗi luồng thao tác có một test script dùng chung; các test case được ghi nhận bên dưới luồng. Dùng AI sinh test case từ Bug / Task Function và sinh test script Playwright ánh xạ từng bước" },
       { href: "/automation", label: "Thực thi & Báo cáo Auto", tip: "Báo cáo theo Module, biểu đồ Pass/Fail, lịch sử Test Runs liên kết Bug/Function, chạy kịch bản trên Staging và đặt lịch" },
       { href: "/environments", label: "Môi trường & Tài khoản", tip: "Quản lý môi trường Staging và tài khoản test kèm nút đăng nhập tự động" },
     ],

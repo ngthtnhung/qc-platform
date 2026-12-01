@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { TaskParam } from "@/lib/api";
 
 type ParamUsage = {
@@ -32,6 +32,22 @@ type ScriptEditorProps = {
   onChangeParams?: (next: TaskParam[]) => void;
   readOnly?: boolean;
   minHeight?: number;
+};
+
+const PARAM_GRID: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "minmax(110px,1.1fr) minmax(100px,1fr) 100px minmax(140px,1.5fr) 64px 56px",
+  gap: 6,
+  alignItems: "center",
+  minWidth: 640,
+};
+const PARAM_CELL: CSSProperties = {
+  width: "100%",
+  boxSizing: "border-box",
+  height: 30,
+  fontSize: 12,
+  margin: 0,
+  minWidth: 0,
 };
 
 function slugKey(raw: string, existing: Set<string>): string {
@@ -372,7 +388,7 @@ export function ScriptEditor({
       <div className="se-param-bar">
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <strong style={{ fontSize: 12.5 }}>
-            🎯 Tham số biến thiên · {usages.length} mục
+            Tham số biến thiên · {usages.length} mục
           </strong>
           <div className="row" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
             <div className="se-legend">
@@ -445,57 +461,66 @@ export function ScriptEditor({
         )}
 
         {showParamDetails && !readOnly && onChangeParams && params.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
-            {params.map((p, idx) => (
-              <div
-                key={idx}
-                className="row"
-                style={{ gap: 6, flexWrap: "wrap", padding: "6px 8px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--panel)" }}
-              >
-                <input
-                  value={p.key}
-                  onChange={(e) => onChangeParams(params.map((x, j) => (j === idx ? { ...x, key: e.target.value } : x)))}
-                  placeholder="Khóa biến"
-                  style={{ width: 120, fontSize: 12, fontFamily: "ui-monospace, monospace" }}
-                />
-                <input
-                  value={p.label}
-                  onChange={(e) => onChangeParams(params.map((x, j) => (j === idx ? { ...x, label: e.target.value } : x)))}
-                  placeholder="Nhãn hiển thị"
-                  style={{ width: 140, fontSize: 12 }}
-                />
-                <select
-                  value={p.type}
-                  onChange={(e) => onChangeParams(params.map((x, j) => (j === idx ? { ...x, type: e.target.value } : x)))}
-                  style={{ width: 110, fontSize: 12 }}
-                >
-                  <option value="text">Văn bản</option>
-                  <option value="select">Lựa chọn</option>
-                  <option value="number">Số</option>
-                  <option value="date">Ngày</option>
-                  <option value="multiline">Nhiều dòng</option>
-                  <option value="list">Danh sách</option>
-                </select>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4, overflowX: "auto" }}>
+            <div style={{ ...PARAM_GRID, fontSize: 11, fontWeight: 600, color: "var(--muted, #888)", whiteSpace: "nowrap" }}>
+              <span>Nhãn</span>
+              <span>Khóa</span>
+              <span>Kiểu</span>
+              <span>Giá trị</span>
+              <span title="Khi chạy nhiều lần, tự thêm số 1..N vào giá trị" style={{ textAlign: "center", cursor: "help" }}>Đánh số</span>
+              <span style={{ textAlign: "center" }}>Xóa</span>
+            </div>
+            {params.map((p, idx) => {
+              const upd = (patch: Partial<TaskParam>) =>
+                onChangeParams(params.map((x, j) => (j === idx ? { ...x, ...patch } : x)));
+              return (
+                <div key={idx} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={PARAM_GRID}>
+                  <input value={p.label} onChange={(e) => upd({ label: e.target.value })} placeholder="Nhãn hiển thị" style={PARAM_CELL} />
+                  <input
+                    value={p.key}
+                    onChange={(e) => upd({ key: e.target.value })}
+                    placeholder="Khóa biến"
+                    style={{ ...PARAM_CELL, fontFamily: "ui-monospace, monospace" }}
+                  />
+                  <select value={p.type} onChange={(e) => upd({ type: e.target.value })} style={PARAM_CELL}>
+                    <option value="text">Văn bản</option>
+                    <option value="select">Lựa chọn</option>
+                    <option value="number">Số</option>
+                    <option value="date">Ngày</option>
+                    <option value="multiline">Nhiều dòng</option>
+                    <option value="list">Danh sách</option>
+                  </select>
+                  <input
+                    value={p.value}
+                    onChange={(e) => upd({ value: e.target.value })}
+                    placeholder="Giá trị"
+                    style={PARAM_CELL}
+                  />
+                  <span style={{ textAlign: "center" }}>
+                    <input
+                      type="checkbox"
+                      checked={!!p.numbered}
+                      onChange={(e) => upd({ numbered: e.target.checked })}
+                      title="Khi chạy nhiều lần, tự thêm số 1..N vào giá trị"
+                      style={{ width: 16, height: 16, margin: 0 }}
+                    />
+                  </span>
+                  <button type="button" className="sm danger" style={{ ...PARAM_CELL, whiteSpace: "nowrap", padding: "0 4px" }} onClick={() => onChangeParams(params.filter((_, j) => j !== idx))}>
+                    Xóa
+                  </button>
+                </div>
                 {p.type === "select" && (
                   <input
-                    className="grow"
                     value={(p.options || []).join(", ")}
-                    onChange={(e) =>
-                      onChangeParams(
-                        params.map((x, j) =>
-                          j === idx
-                            ? { ...x, options: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) }
-                            : x,
-                        ),
-                      )
-                    }
+                    onChange={(e) => upd({ options: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })}
                     placeholder="Các lựa chọn cách nhau dấu phẩy"
-                    style={{ minWidth: 160, fontSize: 12 }}
+                    style={{ ...PARAM_CELL, minWidth: 640 }}
                   />
                 )}
-                <button type="button" className="sm danger" onClick={() => onChangeParams(params.filter((_, j) => j !== idx))}>✕</button>
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -582,7 +607,7 @@ export function ScriptEditor({
                 disabled={histIdxRef.current <= 0}
                 title="Hoàn tác Ctrl+Z"
               >
-                ↶ Hoàn tác
+                Hoàn tác
               </button>
               <button
                 type="button"
@@ -591,7 +616,7 @@ export function ScriptEditor({
                 disabled={histIdxRef.current >= historyRef.current.length - 1}
                 title="Làm lại Ctrl+Y"
               >
-                ↷ Làm lại
+                Làm lại
               </button>
             </div>
           </div>

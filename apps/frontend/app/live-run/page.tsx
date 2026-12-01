@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { api, ApiError, type ExecutionDetail } from "@/lib/api";
 import { getTheme } from "@/lib/ui-prefs";
 
@@ -24,6 +24,7 @@ function fmtMmSs(ms?: number | null): string {
 
 function LiveRunStandaloneInner() {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const executionId = searchParams.get("id");
 
   const [detail, setDetail] = useState<ExecutionDetail | null>(null);
@@ -182,7 +183,7 @@ function LiveRunStandaloneInner() {
         <div className="card" style={{ maxWidth: 460, textAlign: "center" }}>
           <strong>Thiếu mã phiên chạy</strong>
           <p className="muted" style={{ marginTop: 6 }}>
-            Hãy bấm nút <b>🗗 Cửa sổ riêng</b> từ kết quả thực thi để mở cửa sổ xem trực tiếp phiên Chromium.
+            Hãy bấm nút <b>Cửa sổ riêng</b> từ kết quả thực thi để mở cửa sổ xem trực tiếp phiên Chromium.
           </p>
         </div>
       </div>
@@ -192,20 +193,21 @@ function LiveRunStandaloneInner() {
   const statusInfo = detail ? STATUS_META[detail.status] || { label: detail.status, cls: "" } : { label: "Đang tải", cls: "warn" };
   const startAnchor = detail?.started_at ? Date.parse(detail.started_at) : detail?.queued_at ? Date.parse(detail.queued_at) : nowMs;
   const elapsedMs = detail?.duration_ms != null && !isActive ? detail.duration_ms : Math.max(0, nowMs - startAnchor);
+  const failedStep = detail?.status === "FAILED" ? (detail.steps || []).find((s) => s.status !== "PASS" && s.status !== "RUNNING") : undefined;
   const videos = (detail?.artifacts || []).filter((a) => a.kind === "video");
   const screenshots = (detail?.artifacts || []).filter((a) => a.kind === "screenshot");
 
   return (
     <div className="live-standalone-shell">
       <header className="live-standalone-head">
-        <span className={`badge ${statusInfo.cls}`} style={{ flexShrink: 0 }}>
-          {isActive ? `⏳ ${statusInfo.label}` : detail?.status === "PASSED" ? `✓ ${statusInfo.label}` : statusInfo.label}
+        <span className={`badge ${statusInfo.cls}`} style={{ flexShrink: 0, fontSize: 16, padding: "4px 14px", fontWeight: 700, whiteSpace: "nowrap" }}>
+          {statusInfo.label}
         </span>
         <strong style={{ maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 1 }}>
           {detail?.case_code ? `[${detail.case_code}] ` : ""}{detail?.task_name || "Phiên Chromium"}
         </strong>
         <span className="muted" style={{ fontSize: 12, flexShrink: 0 }}>
-          ⏱ {fmtMmSs(elapsedMs)}{detail?.account_name ? ` · ${detail.account_name}` : ""}
+          Thời lượng: {fmtMmSs(elapsedMs)}{detail?.account_name ? ` · ${detail.account_name}` : ""}
         </span>
         {isActive && (
           <span className="live-pill-badge">
@@ -217,11 +219,21 @@ function LiveRunStandaloneInner() {
         </div>
         <div className="row" style={{ gap: 6, flexShrink: 0, flexWrap: "nowrap" }}>
           {isActive && detail && (
-            <button type="button" className="sm danger" disabled={cancelling} onClick={() => void handleCancel()}>
-              {cancelling ? "Đang hủy..." : "Hủy"}
+            <button type="button" className="sm danger" style={{ whiteSpace: "nowrap" }} disabled={cancelling} onClick={() => void handleCancel()}>
+              {cancelling ? "Đang hủy..." : "Hủy chạy"}
             </button>
           )}
-          <button type="button" className="sm" onClick={() => setShowDrawer((v) => !v)}>
+          {!isActive && detail && !detail.is_login_run && (
+            <button
+              type="button"
+              className="sm primary"
+              style={{ whiteSpace: "nowrap" }}
+              onClick={() => router.push(`/test-cases?case_id=${encodeURIComponent(detail.task_id)}`)}
+            >
+              Mở Studio
+            </button>
+          )}
+          <button type="button" className="sm" style={{ whiteSpace: "nowrap" }} onClick={() => setShowDrawer((v) => !v)}>
             {showDrawer ? "Ẩn nhật ký" : "Nhật ký & Bước"}
           </button>
         </div>
@@ -254,8 +266,7 @@ function LiveRunStandaloneInner() {
             />
           ) : (
             <div className="live-browser-waiting">
-              <div style={{ fontSize: 28 }}>🖥️</div>
-              <div>Đang mở phiên Chromium mới và kết nối hình ảnh trực tiếp...</div>
+                            <div>Đang mở phiên Chromium mới và kết nối hình ảnh trực tiếp...</div>
             </div>
           )}
         </div>
@@ -263,7 +274,13 @@ function LiveRunStandaloneInner() {
         {showDrawer && (
           <aside className="live-standalone-drawer">
             {err && <div className="err">{err}</div>}
-            {detail?.error && <div className="err">{detail.error}</div>}
+            {(failedStep?.error || detail?.error) && (
+              <div className="err" style={{ whiteSpace: "pre-wrap" }}>
+                {failedStep ? `Bước lỗi: ${failedStep.name}
+` : ""}
+                {failedStep?.error || detail?.error}
+              </div>
+            )}
 
             <div>
               <strong style={{ fontSize: 13 }}>Tiến trình từng bước · {detail?.steps?.length || 0}</strong>
@@ -294,7 +311,7 @@ function LiveRunStandaloneInner() {
                     >
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: 12.5 }}>
-                          {s.status === "PASS" ? "✅" : s.status === "RUNNING" ? "⏳" : "❌"} <b>{s.name}</b>
+                          <span className={`badge ${s.status === "PASS" ? "ok" : s.status === "RUNNING" ? "ai" : "bad"}`} style={{ marginRight: 6 }}>{s.status === "PASS" ? "Đạt" : s.status === "RUNNING" ? "Đang chạy" : "Lỗi"}</span><b>{s.name}</b>
                         </div>
                         {s.error && <div style={{ color: "#dc2626", fontSize: 11.5, marginTop: 2 }}>{s.error}</div>}
                       </div>
@@ -313,6 +330,24 @@ function LiveRunStandaloneInner() {
                 {detail?.log?.length ? detail.log.join("\n") : isActive ? "[hệ thống] Đang đợi phản hồi..." : "Không có nhật ký chi tiết."}
               </pre>
             </div>
+
+            {!isActive && (videos.length > 0 || screenshots.length > 0) && (
+              <div>
+                <strong style={{ fontSize: 13 }}>Video và ảnh chụp màn hình</strong>
+                <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                  {videos.map((a, i) => (
+                    <a key={a.id} className="btn sm" style={{ whiteSpace: "nowrap" }} href={`/api/v1/files/${a.file_id}/download?inline=true`} target="_blank" rel="noopener noreferrer">
+                      Video {i + 1}
+                    </a>
+                  ))}
+                  {screenshots.map((a, i) => (
+                    <a key={a.id} className="btn sm" style={{ whiteSpace: "nowrap" }} href={`/api/v1/files/${a.file_id}/download?inline=true`} target="_blank" rel="noopener noreferrer">
+                      Ảnh {i + 1}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
           </aside>
         )}
       </div>

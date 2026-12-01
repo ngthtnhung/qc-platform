@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, type ExecutionDetail } from "@/lib/api";
+import { useRouter } from "next/navigation";
+import { api, ApiError, type Execution, type ExecutionDetail } from "@/lib/api";
 
 const STATUS_META: Record<string, { label: string; cls: string }> = {
   QUEUED: { label: "Đang chờ", cls: "warn" },
@@ -25,12 +26,18 @@ export function LiveRunModal({
   onClose,
   onOpenStudio,
   onFinished,
+  siblings,
+  onSwitch,
 }: {
   executionId: string | null;
   onClose: () => void;
   onOpenStudio?: (taskId: string, executionId: string) => void;
   onFinished?: (detail: ExecutionDetail) => void;
+  /** Các lượt chạy cùng lô (nếu có) để chuyển qua lại ngay trong popup. */
+  siblings?: Execution[];
+  onSwitch?: (executionId: string) => void;
 }) {
+  const router = useRouter();
   const [detail, setDetail] = useState<ExecutionDetail | null>(null);
   const [err, setErr] = useState("");
   const [cancelling, setCancelling] = useState(false);
@@ -190,6 +197,7 @@ export function LiveRunModal({
   const videos = (detail?.artifacts || []).filter((a) => a.kind === "video");
   const screenshots = (detail?.artifacts || []).filter((a) => a.kind === "screenshot");
   const otherArtifacts = (detail?.artifacts || []).filter((a) => a.kind !== "screenshot" && a.kind !== "video");
+  const failedStep = detail?.status === "FAILED" ? (detail.steps || []).find((s) => s.status !== "PASS" && s.status !== "RUNNING") : undefined;
   const isLoginHelper = Boolean(detail?.is_login_run || detail?.task_name?.startsWith("Đăng nhập tự động"));
 
   return (
@@ -201,14 +209,11 @@ export function LiveRunModal({
       >
         <div className="modal-head" style={{ gap: 12, alignItems: "center", flexWrap: "nowrap" }}>
           <div className="row" style={{ gap: 8, alignItems: "center", flex: 1, minWidth: 0, flexWrap: "wrap" }}>
-            <span className={`badge ${statusInfo.cls}`} style={{ flexShrink: 0 }}>
-              {isActive ? `⏳ ${statusInfo.label}` : detail?.status === "PASSED" ? `✓ ${statusInfo.label}` : statusInfo.label}
-            </span>
             <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {detail?.case_code ? `[${detail.case_code}] ` : ""}{detail?.task_name || "Kết quả thực thi"}
             </strong>
             <span className="muted" style={{ fontSize: 12, flexShrink: 0 }}>
-              ⏱ {fmtMmSs(elapsedMs)}{detail?.account_name ? ` · ${detail.account_name}` : ""}
+              {detail?.account_name ? `Tài khoản: ${detail.account_name}` : ""}
             </span>
             {detail?.login_target_url && (
               <a
@@ -218,36 +223,89 @@ export function LiveRunModal({
                 className="badge ai"
                 style={{ textDecoration: "none", flexShrink: 0 }}
               >
-                🔗 Mở trang ↗
+                Mở trang
               </a>
             )}
           </div>
           <div className="row" style={{ gap: 6, flexShrink: 0, flexWrap: "nowrap", whiteSpace: "nowrap" }}>
             {(detail?.status === "QUEUED" || detail?.status === "CLAIMED" || detail?.status === "RUNNING") && (
-              <button type="button" className="sm danger" disabled={cancelling} onClick={() => void handleCancel()}>
-                {cancelling ? "Đang hủy..." : "Hủy"}
+              <button type="button" className="sm danger" style={{ whiteSpace: "nowrap" }} disabled={cancelling} onClick={() => void handleCancel()}>
+                {cancelling ? "Đang hủy..." : "Hủy chạy"}
               </button>
             )}
-            {detail && !isLoginHelper && onOpenStudio && (
+            {detail && !isLoginHelper && !isActive && (
               <button
                 type="button"
                 className="sm primary"
+                style={{ whiteSpace: "nowrap" }}
                 onClick={() => {
                   const tid = detail.task_id;
                   const eid = detail.id;
                   onClose();
-                  onOpenStudio(tid, eid);
+                  if (onOpenStudio) onOpenStudio(tid, eid);
+                  else router.push(`/test-cases?case_id=${encodeURIComponent(tid)}`);
                 }}
               >
-                {detail.status === "FAILED" ? "✨ Sửa với AI" : "✨ Studio"}
+                Mở Studio
               </button>
             )}
-            <button type="button" className="sm" onClick={onClose}>Đóng ✕</button>
+            <button type="button" className="sm" style={{ whiteSpace: "nowrap" }} onClick={onClose}>Đóng</button>
           </div>
         </div>
 
         <div className="modal-body live-run-body" style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
           {err && <div className="err">{err}</div>}
+
+          {siblings && siblings.length > 1 && (
+            <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span className="muted" style={{ fontSize: 12 }}>Các lần chạy trong lô:</span>
+              {siblings.map((x, i) => {
+                const color = x.status === "PASSED" ? "var(--ok)" : x.status === "FAILED" ? "var(--bad)" : "var(--muted)";
+                return (
+                  <button
+                    key={x.id}
+                    type="button"
+                    className={`sm${x.id === executionId ? " primary" : ""}`}
+                    style={{ whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: 6 }}
+                    onClick={() => onSwitch?.(x.id)}
+                    title={STATUS_META[x.status]?.label || x.status}
+                  >
+                    <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 999, background: color, display: "inline-block" }} />
+                    Lần {i + 1}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div
+            className="card"
+            style={{
+              display: "flex",
+              gap: 14,
+              alignItems: "center",
+              flexWrap: "wrap",
+              borderColor: detail?.status === "FAILED" ? "var(--bad)" : detail?.status === "PASSED" ? "var(--ok)" : undefined,
+            }}
+          >
+            <span className={`badge ${statusInfo.cls}`} style={{ fontSize: 20, padding: "6px 18px", fontWeight: 700, whiteSpace: "nowrap" }}>
+              {statusInfo.label}
+            </span>
+            <span style={{ fontSize: 15, fontWeight: 600, whiteSpace: "nowrap" }}>Thời lượng: {fmtMmSs(elapsedMs)}</span>
+            {failedStep && (
+              <span style={{ fontSize: 13.5 }}>
+                Bước lỗi: <b>{failedStep.name}</b>
+              </span>
+            )}
+          </div>
+          {(failedStep?.error || detail?.error) && (
+            <div className="err" style={{ whiteSpace: "pre-wrap" }}>
+              {failedStep?.error && detail?.error && failedStep.error !== detail.error
+                ? `${failedStep.error}
+${detail.error}`
+                : failedStep?.error || detail?.error}
+            </div>
+          )}
 
           {detail?.status === "QUEUED" && detail.online_runners_count === 0 && (
             <div className="card" style={{ borderColor: "#f59e0b", background: "rgba(245, 158, 11, 0.1)" }}>
@@ -263,7 +321,7 @@ export function LiveRunModal({
           {detail?.status === "QUEUED" && (detail.online_runners_count ?? 0) > 0 && (
             <div className="card" style={{ borderColor: "var(--brand)", background: "rgba(59, 130, 246, 0.08)" }}>
               <span style={{ fontSize: 13 }}>
-                ⏳ Đang mở trình duyệt tự động... thường bắt đầu trong 1–3 giây.
+                Đang mở trình duyệt tự động... thường bắt đầu trong 1–3 giây.
               </span>
             </div>
           )}
@@ -296,18 +354,18 @@ export function LiveRunModal({
                       );
                     }
                   }}
-                  style={{ flexShrink: 0 }}
+                  style={{ flexShrink: 0, whiteSpace: "nowrap" }}
                   title="Mở thành cửa sổ Chromium riêng biệt để theo dõi toàn màn hình hoặc xem song song nhiều lượt"
                 >
-                  🗗 Cửa sổ riêng
+                  Cửa sổ riêng
                 </button>
                 <button
                   type="button"
                   className="sm"
                   onClick={() => setLiveExpanded((v) => !v)}
-                  style={{ flexShrink: 0 }}
+                  style={{ flexShrink: 0, whiteSpace: "nowrap" }}
                 >
-                  {liveExpanded ? "Thu gọn" : "⛶ Phóng to"}
+                  {liveExpanded ? "Thu gọn" : "Phóng to"}
                 </button>
               </div>
               <div className={`live-browser-viewport${liveExpanded ? " is-expanded" : ""}`}>
@@ -325,15 +383,12 @@ export function LiveRunModal({
                   />
                 ) : (
                   <div className="live-browser-waiting">
-                    <div style={{ fontSize: 22 }}>🖥️</div>
-                    <div>Đang mở cửa sổ Chromium và kết nối luồng hình ảnh trực tiếp...</div>
+                                        <div>Đang mở cửa sổ Chromium và kết nối luồng hình ảnh trực tiếp...</div>
                   </div>
                 )}
               </div>
             </div>
           )}
-
-          {detail?.error && <div className="err">{detail.error}</div>}
 
           {detail?.params && Object.keys(detail.params).filter((k) => !k.startsWith("__")).length > 0 && (
             <div className="card" style={{ background: "var(--panel-alt)", padding: "8px 12px" }}>
@@ -379,7 +434,9 @@ export function LiveRunModal({
                   >
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 13 }}>
-                        {s.status === "PASS" ? "✅" : s.status === "RUNNING" ? "⏳" : "❌"}{" "}
+                        <span className={`badge ${s.status === "PASS" ? "ok" : s.status === "RUNNING" ? "ai" : "bad"}`} style={{ marginRight: 6 }}>
+                          {s.status === "PASS" ? "Đạt" : s.status === "RUNNING" ? "Đang chạy" : "Lỗi"}
+                        </span>
                         <b>{s.name}</b>
                       </div>
                       {s.error && <div style={{ color: "#dc2626", fontSize: 12, marginTop: 3 }}>{s.error}</div>}
@@ -406,7 +463,7 @@ export function LiveRunModal({
 
           {videos.length > 0 && (
             <div>
-              <strong style={{ fontSize: 13 }}>🎬 Video quá trình chạy</strong>
+              <strong style={{ fontSize: 13 }}>Video quá trình chạy</strong>
               <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 6 }}>
                 {videos.map((a) => (
                   <div
@@ -428,7 +485,7 @@ export function LiveRunModal({
 
           {screenshots.length > 0 && (
             <div>
-              <strong style={{ fontSize: 13 }}>📸 Ảnh chụp màn hình kết quả</strong>
+              <strong style={{ fontSize: 13 }}>Ảnh chụp màn hình kết quả</strong>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 10, marginTop: 6 }}>
                 {screenshots.map((a) => (
                   <a
@@ -454,7 +511,7 @@ export function LiveRunModal({
             <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
               {otherArtifacts.map((a) => (
                 <a key={a.id} className="btn sm" href={`/api/v1/files/${a.file_id}/download`} target="_blank" rel="noopener noreferrer">
-                  📎 Tải {a.kind} ↗
+                  Tải {a.kind}
                 </a>
               ))}
             </div>

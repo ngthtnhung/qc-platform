@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   api,
@@ -10,7 +10,6 @@ import {
   type AutoTask,
   type BugItem,
   type Environment,
-  type LastFailedExecution,
   type ModuleInfo,
   type TaskFunctionItem,
   type TaskParam,
@@ -21,6 +20,7 @@ import {
 import { ScriptEditor } from "@/components/ScriptEditor";
 import { LiveRunModal } from "@/components/LiveRunModal";
 import { getModuleColor } from "@/lib/ui-prefs";
+import { parseStepsFromScript } from "@/lib/steps";
 
 const MODE_LABEL: Record<AutomationMode, { label: string; cls: string }> = {
   AUTO: { label: "Tự động", cls: "ok" },
@@ -150,7 +150,7 @@ function StepCardsEditor({
                     onClick={() => removeStep(idx)}
                     title="Xóa bước"
                   >
-                    ✕
+                    Xóa
                   </button>
                 </td>
               </tr>
@@ -220,7 +220,6 @@ function TestCasesContent() {
   const [studioRolesText, setStudioRolesText] = useState("");
   const [studioWrites, setStudioWrites] = useState(false);
   const [studioPreconditions, setStudioPreconditions] = useState("");
-  const [studioSteps, setStudioSteps] = useState<TestStep[]>([]);
   const [studioScript, setStudioScript] = useState("");
   const [studioParams, setStudioParams] = useState<TaskParam[]>([]);
   const [hasUnsavedScript, setHasUnsavedScript] = useState(false);
@@ -236,14 +235,17 @@ function TestCasesContent() {
   const [studioBusySec, setStudioBusySec] = useState(0);
   const [studioBusyMode, setStudioBusyMode] = useState<"gen" | "refine" | null>(null);
   const [fixExecId, setFixExecId] = useState<string | null>(null);
-  const [lastFailedExec, setLastFailedExec] = useState<LastFailedExecution | null>(null);
-  const [attachLastFailure, setAttachLastFailure] = useState(true);
 
   // Chạy thử trực tiếp & LiveRunModal
   const [runAccountId, setRunAccountId] = useState("");
   const [runTargetMod, setRunTargetMod] = useState("");
   const [liveModalExecId, setLiveModalExecId] = useState<string | null>(null);
-  const [lastStudioExecId, setLastStudioExecId] = useState<string | null>(null);
+  const [runCount, setRunCount] = useState(1);
+  const [studioQueued, setStudioQueued] = useState(0);
+  const [notice, setNotice] = useState("");
+  const [expandedFlows, setExpandedFlows] = useState<Record<string, boolean>>({});
+  const [attachSel, setAttachSel] = useState<Record<string, string>>({});
+  const tasksRef = useRef<AutoTask[]>([]);
 
   // Modal Ngữ cảnh Selector dùng chung cho Module
   const [modCtxModalOpen, setModCtxModalOpen] = useState(false);
@@ -286,8 +288,8 @@ function TestCasesContent() {
   ]);
   const [newBusy, setNewBusy] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent = false): Promise<AutoTask[] | null> => {
+    if (!silent) setLoading(true);
     try {
       const [ts, fls, ms, accs, es] = await Promise.all([
         api<AutoTask[]>("/automation/tasks"),
@@ -302,8 +304,10 @@ function TestCasesContent() {
       setAccounts(accs);
       setEnvs(es);
       setLoadErr("");
+      return ts;
     } catch (e) {
-      setLoadErr(e instanceof Error ? e.message : "Không tải được Kho Test Case");
+      setLoadErr(e instanceof Error ? e.message : "Không tải được Kho test case & test script");
+      return null;
     } finally {
       setLoading(false);
     }
@@ -312,6 +316,10 @@ function TestCasesContent() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
 
   const stagingEnvIds = useMemo(
     () => new Set(envs.filter((e) => e.type === "STAGING" && e.is_active).map((e) => e.id)),
@@ -354,23 +362,22 @@ function TestCasesContent() {
     }
   }, []);
 
-  const openStudio = useCallback(async (task: AutoTask, fixExec?: string | null) => {
+  const openStudio = useCallback(async (taskIn: AutoTask, fixExec?: string | null) => {
+    // Test case thuộc một luồng -> mở Studio của luồng đó (mỗi luồng chỉ có một script dùng chung)
+    const task: AutoTask = taskIn.flow_task_id
+      ? tasksRef.current.find((x) => x.id === taskIn.flow_task_id) || { ...taskIn, id: taskIn.flow_task_id }
+      : taskIn;
     setStudioMsg(null);
     setSelectorNotes([]);
-    setLastStudioExecId(null);
+    setStudioQueued(0);
+    setRunCount(1);
     setHasUnsavedScript(false);
     setFixExecId(fixExec || null);
-    setLastFailedExec(null);
-    setAttachLastFailure(true);
     setAiPromptInStudio(fixExec ? "Sửa lỗi từ lần chạy thất bại gần nhất và giữ nguyên comment ánh xạ từng bước." : "");
     setShowSelectorBox(false);
     try {
       const full = await api<AutoTask & { script_by_version?: Record<string, string> }>(`/automation/tasks/${task.id}`);
       setStudioTask(full);
-      setLastFailedExec(full.last_failed_execution || null);
-      if (!fixExec && full.last_failed_execution?.id) {
-        setFixExecId(full.last_failed_execution.id);
-      }
       setStudioTitle(full.name);
       setStudioSection((full.section || "").trim());
       setStudioFolderId(full.folder_id || "");
@@ -379,18 +386,13 @@ function TestCasesContent() {
       setStudioRolesText((full.required_roles || []).join(", "));
       setStudioWrites(Boolean(full.writes));
       setStudioPreconditions((full.preconditions || []).join("\n"));
-      const steps: TestStep[] =
-        full.test_steps && full.test_steps.length > 0
-          ? full.test_steps
-          : (full.steps || []).map((s, i) => ({ step_no: i + 1, action: s, test_data: "", expected_result: "" }));
-      setStudioSteps(steps.length > 0 ? steps : [{ step_no: 1, action: full.name, test_data: "", expected_result: "" }]);
       setStudioParams(full.params || []);
       const vMap = full.script_by_version || {};
       const preferredVer = full.approved_version || full.versions[0]?.version_no;
       setStudioScript(preferredVer ? vMap[String(preferredVer)] || "" : "");
       setRunTargetMod(full.module_code === "DV5S" ? "MAINT" : "");
     } catch (e) {
-      setStudioMsg({ ok: false, text: e instanceof Error ? e.message : "Không tải được chi tiết Test Case" });
+      setStudioMsg({ ok: false, text: e instanceof Error ? e.message : "Không tải được chi tiết luồng" });
     }
   }, []);
 
@@ -512,24 +514,94 @@ function TestCasesContent() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [tasks, folders, modFilter]);
 
-  const filteredTasks = useMemo(() => {
+  const modMap = useMemo(() => Object.fromEntries(modules.map((m) => [m.code.toUpperCase(), m])), [modules]);
+
+  // Phân loại: luồng (có script dùng chung) / test case (nằm dưới luồng) / test case chưa gắn luồng
+  const { flowTasks, orphanTasks, casesByFlow } = useMemo(() => {
+    const flows: AutoTask[] = [];
+    const orphans: AutoTask[] = [];
+    const byFlow: Record<string, AutoTask[]> = {};
+    for (const t of tasks) {
+      if (t.flow_task_id) {
+        (byFlow[t.flow_task_id] ||= []).push(t);
+      } else if (!t.has_script && !t.runnable && !(t.case_count && t.case_count > 0) && !(byFlow[t.id]?.length)) {
+        orphans.push(t);
+      } else {
+        flows.push(t);
+      }
+    }
+    // Luồng không có script nhưng đã có case bên dưới (case đến sau luồng trong danh sách)
+    const stillOrphans = orphans.filter((o) => !(byFlow[o.id]?.length));
+    const promoted = orphans.filter((o) => byFlow[o.id]?.length);
+    return { flowTasks: [...flows, ...promoted], orphanTasks: stillOrphans, casesByFlow: byFlow };
+  }, [tasks]);
+
+  const caseTotal = useMemo(() => tasks.filter((t) => t.flow_task_id).length, [tasks]);
+
+  const caseHay = useCallback(
+    (c: AutoTask) => `${c.case_code || ""} ${c.name} ${c.source?.title || ""}`.toLowerCase(),
+    [],
+  );
+
+  const flowOwnHay = useCallback(
+    (t: AutoTask) =>
+      `${t.case_code || ""} ${t.name} ${t.section || ""} ${t.module_code} ${t.folder_id ? folderMap[t.folder_id]?.name || "" : ""} ${t.source?.title || ""}`.toLowerCase(),
+    [folderMap],
+  );
+
+  const filteredFlows = useMemo(() => {
     const kw = q.trim().toLowerCase();
     const allowedFolders = selectedFolderId ? getDescendantIds(selectedFolderId) : null;
-    return tasks.filter((t) => {
+    return flowTasks.filter((t) => {
       if (modFilter && t.module_code.toUpperCase() !== modFilter) return false;
       if (allowedFolders && (!t.folder_id || !allowedFolders.has(t.folder_id))) return false;
       if (scriptFilter === "has_script" && !t.runnable && !t.has_script) return false;
       if (scriptFilter === "no_script" && (t.has_script || t.automation_mode === "MANUAL")) return false;
       if (scriptFilter === "manual" && t.automation_mode !== "MANUAL") return false;
       if (kw) {
-        const hay = `${t.case_code || ""} ${t.name} ${t.section || ""} ${t.source?.title || ""}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
+        const cases = casesByFlow[t.id] || [];
+        const hit = flowOwnHay(t).includes(kw) || cases.some((c) => caseHay(c).includes(kw));
+        if (!hit) return false;
       }
       return true;
     });
-  }, [tasks, modFilter, selectedFolderId, getDescendantIds, scriptFilter, q]);
+  }, [flowTasks, casesByFlow, modFilter, selectedFolderId, getDescendantIds, scriptFilter, q, flowOwnHay, caseHay]);
 
-  const modMap = useMemo(() => Object.fromEntries(modules.map((m) => [m.code.toUpperCase(), m])), [modules]);
+  const filteredOrphans = useMemo(() => {
+    const kw = q.trim().toLowerCase();
+    const allowedFolders = selectedFolderId ? getDescendantIds(selectedFolderId) : null;
+    return orphanTasks.filter((t) => {
+      if (modFilter && t.module_code.toUpperCase() !== modFilter) return false;
+      if (allowedFolders && (!t.folder_id || !allowedFolders.has(t.folder_id))) return false;
+      if (kw && !flowOwnHay(t).includes(kw)) return false;
+      return true;
+    });
+  }, [orphanTasks, modFilter, selectedFolderId, getDescendantIds, q, flowOwnHay]);
+
+  // Đồng bộ lần chạy gần nhất của luồng đang mở trong Studio khi danh sách được tải lại
+  useEffect(() => {
+    if (!studioTask) return;
+    const fresh = tasks.find((x) => x.id === studioTask.id);
+    if (!fresh) return;
+    if (JSON.stringify(fresh.last_run ?? null) !== JSON.stringify(studioTask.last_run ?? null) || fresh.case_count !== studioTask.case_count) {
+      setStudioTask((prev) => (prev && prev.id === fresh.id ? { ...prev, last_run: fresh.last_run ?? null, case_count: fresh.case_count } : prev));
+    }
+  }, [tasks, studioTask]);
+
+  const attachCaseToFlow = useCallback(
+    async (caseId: string, flowId: string) => {
+      if (!flowId) return;
+      try {
+        await api(`/automation/tasks/${caseId}`, { method: "PATCH", body: { flow_task_id: flowId } });
+        const flow = tasksRef.current.find((x) => x.id === flowId);
+        setNotice(`Đã gắn test case vào luồng ${flow?.name || ""}`.trim());
+        await loadAll(true);
+      } catch (e) {
+        setLoadErr(e instanceof ApiError ? e.message : "Không gắn được test case vào luồng");
+      }
+    },
+    [loadAll],
+  );
 
   const moveTaskTo = useCallback(
     async (taskId: string, targetModule: string, targetFolderId: string | null) => {
@@ -734,7 +806,7 @@ function TestCasesContent() {
       });
       if (r.executions?.[0]?.id) setLiveModalExecId(r.executions[0].id);
     } catch (e) {
-      setLoadErr(e instanceof ApiError ? e.message : "Không thể chạy Test Case");
+      setLoadErr(e instanceof ApiError ? e.message : "Không thể chạy luồng");
     }
   }
 
@@ -803,7 +875,37 @@ function TestCasesContent() {
     }
   }
 
-  async function saveSelectedDrafts(openFirstInStudio = false) {
+  // Flow đang được chọn trên cây (nếu có) và thư mục đích khi thêm test case
+  const targetFlow = useMemo(() => {
+    if (selectedTreeNode?.kind !== "task") return null;
+    const t = tasks.find((x) => x.id === selectedTreeNode.id);
+    return t && !t.flow_task_id ? t : null;
+  }, [selectedTreeNode, tasks]);
+  const targetFolderId = selectedFolderId || targetFlow?.folder_id || null;
+  const targetLabel = targetFlow
+    ? `luồng ${targetFlow.name}`
+    : targetFolderId && folderMap[targetFolderId]
+      ? `thư mục ${folderMap[targetFolderId].name}`
+      : "";
+
+  function summarizeCreated(items: AutoTask[], fresh: AutoTask[] | null): string {
+    const byName: Record<string, number> = {};
+    let loose = 0;
+    for (const it of items) {
+      if (it.flow_task_id) {
+        const f = (fresh || tasksRef.current).find((x) => x.id === it.flow_task_id);
+        const nm = f?.name || "luồng đã chọn";
+        byName[nm] = (byName[nm] || 0) + 1;
+      } else {
+        loose += 1;
+      }
+    }
+    const parts = Object.entries(byName).map(([nm, n]) => `Đã thêm ${n} test case vào luồng ${nm}`);
+    if (loose > 0) parts.push(`${loose} test case chưa gắn luồng`);
+    return parts.join(". ");
+  }
+
+  async function saveSelectedDrafts() {
     const picked = aiDrafts.filter((d) => d.selected !== false);
     if (picked.length === 0) return;
     setSavingDrafts(true);
@@ -815,9 +917,9 @@ function TestCasesContent() {
           items: picked.map((d) => ({
             name: d.title,
             module_code: d.module_code || aiModCode,
-            section: (d.section || "").trim(),
-            folder_id: selectedFolderId || null,
-            flow_code: d.flow_code || "",
+            section: (d.section || "").trim() || targetFlow?.section || "",
+            folder_id: targetFolderId,
+            flow_code: d.flow_code || targetFlow?.flow_code || "",
             automation_mode: d.automation_mode || "AUTO",
             required_roles: d.required_roles || [],
             writes: Boolean(d.writes),
@@ -830,10 +932,8 @@ function TestCasesContent() {
         },
       });
       setAiModalOpen(false);
-      await loadAll();
-      if (openFirstInStudio && res.items?.[0]) {
-        await openStudio(res.items[0]);
-      }
+      const fresh = await loadAll(true);
+      setNotice(summarizeCreated(res.items || [], fresh));
     } catch (e) {
       setAiErr(e instanceof ApiError ? e.message : "Không lưu được danh sách Test Case");
     } finally {
@@ -851,7 +951,7 @@ function TestCasesContent() {
           name: newTitle.trim(),
           module_code: newMod,
           section: newSection.trim(),
-          folder_id: selectedFolderId || null,
+          folder_id: targetFolderId,
           automation_mode: newMode,
           test_steps: newSteps.filter((s) => s.action.trim()),
           activate_immediately: true,
@@ -859,8 +959,13 @@ function TestCasesContent() {
       });
       setNewCaseOpen(false);
       setNewTitle("");
-      await loadAll();
+      const fresh = await loadAll(true);
+      if (created.flow_task_id) {
+        setNotice(summarizeCreated([created], fresh));
+      }
       await openStudio(created);
+    } catch (e) {
+      setLoadErr(e instanceof ApiError ? e.message : "Không tạo được luồng mới");
     } finally {
       setNewBusy(false);
     }
@@ -882,14 +987,13 @@ function TestCasesContent() {
           required_roles: studioRolesText.split(",").map((s) => s.trim()).filter(Boolean),
           writes: studioWrites,
           preconditions: studioPreconditions.split("\n").map((s) => s.trim()).filter(Boolean),
-          test_steps: studioSteps.filter((s) => s.action.trim()),
         },
       });
-      setStudioTask(updated);
-      setStudioMsg({ ok: true, text: "Đã lưu cập nhật thông tin & bảng các bước kiểm thử." });
-      await loadAll();
+      setStudioTask((prev) => ({ ...updated, last_run: updated.last_run ?? prev?.last_run ?? null }));
+      setStudioMsg({ ok: true, text: "Đã lưu thông tin luồng." });
+      await loadAll(true);
     } catch (e) {
-      setStudioMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không lưu được Test Case" });
+      setStudioMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không lưu được thông tin luồng" });
     } finally {
       setStudioBusy(false);
     }
@@ -905,7 +1009,7 @@ function TestCasesContent() {
     return () => clearInterval(t);
   }, [studioBusy]);
 
-  async function runUnifiedAiScript(refineExisting: boolean) {
+  async function runUnifiedAiScript(refineExisting: boolean, failedExecId?: string) {
     if (!studioTask) return;
     const t0 = Date.now();
     setStudioBusy(true);
@@ -925,23 +1029,21 @@ function TestCasesContent() {
       }>(`/ai/test-cases/${studioTask.id}/generate-script`, {
         method: "POST",
         body: {
-          instruction: aiPromptInStudio.trim(),
+          instruction:
+            aiPromptInStudio.trim() ||
+            (failedExecId ? "Sửa lỗi từ lần chạy thất bại gần nhất và giữ nguyên comment ánh xạ từng bước." : ""),
           locator_snippet: studioLocatorSnippet,
           save_locator_to_module: saveLocatorToMod && Boolean(studioLocatorSnippet.trim()),
           current_script: refineExisting ? studioScript : "",
-          execution_id: attachLastFailure ? (fixExecId || lastFailedExec?.id || null) : null,
-          use_latest_failure: attachLastFailure,
+          execution_id: failedExecId || fixExecId || null,
+          use_latest_failure: Boolean(failedExecId || fixExecId),
           auto_save_version: false,
           activate_immediately: false,
         },
       });
       setStudioScript(res.script);
       setStudioParams(res.params || []);
-      let syncedStepsCount = 0;
-      if (Array.isArray(res.test_steps) && res.test_steps.length > 0) {
-        setStudioSteps(res.test_steps);
-        syncedStepsCount = res.test_steps.length;
-      }
+      const syncedStepsCount = parseStepsFromScript(res.script).length;
       if (res.start_url) setStudioStartUrl(res.start_url);
       setSelectorNotes(res.selector_notes || []);
       setAiPromptInStudio("");
@@ -951,7 +1053,7 @@ function TestCasesContent() {
       const modelTag = res.model || res.provider;
       setStudioMsg({
         ok: true,
-        text: `AI (${secStr}s · ${modelTag}) đã tạo bản nháp${syncedStepsCount ? ` và tự đồng bộ ${syncedStepsCount} bước kiểm thử` : ""}. Bấm "💾 Lưu thay đổi" để lưu & kích hoạt. ${res.explanation}`,
+        text: `AI (${secStr}s · ${modelTag}) đã tạo bản nháp${syncedStepsCount ? ` và tự đồng bộ ${syncedStepsCount} bước kiểm thử` : ""}. Bấm "Lưu thay đổi" để lưu & kích hoạt. ${res.explanation}`,
       });
     } catch (e) {
       setStudioMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không sinh được Script từ Test Case" });
@@ -976,7 +1078,6 @@ function TestCasesContent() {
           start_url: studioStartUrl.trim() || "/",
           writes: studioWrites,
           preconditions: studioPreconditions.split("\n").map((s) => s.trim()).filter(Boolean),
-          test_steps: studioSteps.filter((s) => s.action.trim()),
         },
       });
 
@@ -1001,9 +1102,13 @@ function TestCasesContent() {
       }
       setHasUnsavedScript(false);
       setStudioMsg({ ok: true, text: msgText });
-      await loadAll();
+      await loadAll(true);
       const latest = await api<AutoTask>(`/automation/tasks/${studioTask.id}`);
-      setStudioTask(latest);
+      setStudioTask((prev) => ({
+        ...latest,
+        last_run: latest.last_run !== undefined ? latest.last_run : prev?.last_run ?? null,
+        case_count: latest.case_count ?? prev?.case_count,
+      }));
     } catch (e) {
       setStudioMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không lưu được Script & Tham số" });
     } finally {
@@ -1014,7 +1119,7 @@ function TestCasesContent() {
   async function runFromStudio() {
     if (!studioTask) return;
     if (hasUnsavedScript) {
-      setStudioMsg({ ok: false, text: 'Bạn có thay đổi AI/code chưa lưu. Hãy bấm "💾 Lưu thay đổi" trước khi chạy thử.' });
+      setStudioMsg({ ok: false, text: 'Bạn có thay đổi AI/code chưa lưu. Hãy bấm "Lưu thay đổi" trước khi chạy thử.' });
       return;
     }
     setStudioBusy(true);
@@ -1026,14 +1131,13 @@ function TestCasesContent() {
         body: {
           account_id: runAccountId || null,
           params: override,
-          count: 1,
+          count: runCount,
           ...(runTargetMod ? { target_module: runTargetMod } : {}),
         },
       });
       const eid = r.executions?.[0]?.id || null;
-      setLastStudioExecId(eid);
+      setStudioQueued(r.executions?.length || runCount);
       if (eid) setLiveModalExecId(eid);
-      setStudioMsg({ ok: true, text: "Đã gửi lệnh chạy thực tế — cửa sổ nhật ký thời gian thực đang mở." });
     } catch (e) {
       setStudioMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không xếp hàng chạy được" });
     } finally {
@@ -1041,42 +1145,59 @@ function TestCasesContent() {
     }
   }
 
+  const liveSteps = useMemo(
+    () => parseStepsFromScript(studioScript, studioTask?.test_steps || []),
+    [studioScript, studioTask],
+  );
+  const failedRun = studioTask?.last_run?.status === "FAILED" ? studioTask.last_run : null;
+  const studioFolderName = studioFolderId ? folderMap[studioFolderId]?.name || "" : "";
+  const studioVersion = studioTask?.approved_version || studioTask?.latest_version || null;
+  const NOWRAP = { whiteSpace: "nowrap" } as const;
+
   return (
     <div>
       <div className="page-head">
         <div className="row" style={{ gap: 10, alignItems: "center" }}>
-          <h2 style={{ margin: 0 }}>Kho Test Case &amp; AI Script Studio</h2>
-          <span className="badge ok">{tasks.length} Test Case</span>
+          <h2 style={{ margin: 0 }}>Kho test case &amp; test script</h2>
+          <span className="badge ok">{flowTasks.length} luồng</span>
+          <span className="badge">{caseTotal} test case</span>
         </div>
-        <div className="row" style={{ gap: 8 }}>
-          <button type="button" className="sm" onClick={() => openModCtxModal(modFilter || "MAINT")}>
-            ⚙ Selector mẫu theo Module
+        <div className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+          <button type="button" className="sm" style={NOWRAP} onClick={() => openModCtxModal(modFilter || "MAINT")}>
+            Selector mẫu theo Module
           </button>
-          <button type="button" className="sm" onClick={() => setNewCaseOpen(true)}>
-            + Tạo Test Case thủ công
+          <button type="button" className="sm" style={NOWRAP} onClick={() => setNewCaseOpen(true)}>
+            Tạo luồng mới
           </button>
           <button
             type="button"
-            className="primary"
+            className="primary sm"
+            style={NOWRAP}
             onClick={() => {
               setAiDrafts([]);
               setAiErr("");
               setAiModalOpen(true);
             }}
           >
-            ✨ AI Sinh Test Case
+            Sinh test case bằng AI
           </button>
         </div>
       </div>
 
       {loadErr && <div className="err" role="alert" style={{ marginBottom: 10 }}>{loadErr}</div>}
+      {notice && (
+        <div className="notice row" role="status" style={{ marginBottom: 10, justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <span>{notice}</span>
+          <button type="button" className="sm" style={NOWRAP} onClick={() => setNotice("")}>Đóng</button>
+        </div>
+      )}
 
       <div className="tc-shell">
         {/* Cây Thư mục Directory Explorer (Kéo thả, Copy/Cut/Paste, Thêm/Xóa/Đổi tên) */}
         <aside className="tc-tree tree-sidebar">
           <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 4 }}>
             <span style={{ fontSize: 11.5, fontWeight: 700, textTransform: "uppercase", color: "var(--muted)" }}>
-              Thư mục Script
+              Module &amp; luồng
             </span>
             <div className="row" style={{ gap: 3 }}>
               <button
@@ -1103,7 +1224,7 @@ function TestCasesContent() {
                   style={{ padding: "2px 7px", fontSize: 11 }}
                   onClick={() => void pasteClipboardInto(modFilter || treeModules[0] || "MAINT", selectedFolderId)}
                 >
-                  📋 Dán
+                  Dán
                 </button>
               )}
             </div>
@@ -1112,9 +1233,9 @@ function TestCasesContent() {
           {clipboardItem && (
             <div className="row" style={{ justifyContent: "space-between", fontSize: 11, background: "var(--panel-alt)", padding: "4px 8px", borderRadius: 6, border: "1px solid var(--line)" }}>
               <span className="truncate" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {clipboardItem.mode === "cut" ? "✂ Đang cắt:" : "📄 Đã chép:"} <b>{clipboardItem.label}</b>
+                {clipboardItem.mode === "cut" ? "Đang cắt:" : "Đã chép:"} <b>{clipboardItem.label}</b>
               </span>
-              <button type="button" className="sm" style={{ border: 0, padding: "0 4px" }} onClick={() => setClipboardItem(null)}>✕</button>
+              <button type="button" className="sm" style={{ border: 0, padding: "0 4px" }} onClick={() => setClipboardItem(null)} title="Bỏ clipboard">Bỏ</button>
             </div>
           )}
 
@@ -1130,7 +1251,7 @@ function TestCasesContent() {
               <span className="tree-caret">•</span>
               <span>🗂</span>
               <span className="tree-node-name">Tất cả Module</span>
-              <span className="tree-count">{tasks.length}</span>
+              <span className="tree-count">{flowTasks.length}</span>
             </div>
 
             {(() => {
@@ -1138,7 +1259,7 @@ function TestCasesContent() {
                 const subFolders = folders
                   .filter((f) => f.module_code.toUpperCase() === mCode && (f.parent_id || null) === parentId)
                   .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
-                const directTasks = tasks
+                const directTasks = flowTasks
                   .filter((t) => t.module_code.toUpperCase() === mCode && (t.folder_id || null) === parentId)
                   .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.name.localeCompare(b.name));
 
@@ -1150,7 +1271,7 @@ function TestCasesContent() {
                       const isCut = clipboardItem?.kind === "folder" && clipboardItem.mode === "cut" && clipboardItem.id === fld.id;
                       const isSel = selectedFolderId === fld.id;
                       const descIds = getDescendantIds(fld.id);
-                      const countInFld = tasks.filter((t) => t.folder_id && descIds.has(t.folder_id)).length;
+                      const countInFld = flowTasks.filter((t) => t.folder_id && descIds.has(t.folder_id)).length;
                       return (
                         <div key={fld.id}>
                           <div
@@ -1237,7 +1358,7 @@ function TestCasesContent() {
                           }}
                           onClick={() => {
                             setSelectedTreeNode({ kind: "task", id: t.id, moduleCode: mCode, label: t.case_code || t.name });
-                            setQ(t.case_code || "");
+                            setQ(t.case_code || t.name);
                           }}
                           onDoubleClick={() => void openStudio(t)}
                           onContextMenu={(e) => {
@@ -1248,13 +1369,16 @@ function TestCasesContent() {
                           }}
                           className={`tree-node${isSel ? " active" : ""}${isCut ? " cut-dim" : ""}`}
                           style={{ paddingLeft: 12 + depth * 14 }}
-                          title={`${t.case_code ? `[${t.case_code}] ` : ""}${t.name} (Nhấp đúp mở Studio, kéo để chuyển thư mục)`}
+                          title={`${t.case_code ? `[${t.case_code}] ` : ""}${t.name} (Nhấp đúp mở Studio, kéo để chuyển thư mục) · ${casesByFlow[t.id]?.length || 0} test case`}
                         >
                           <span className="tree-caret"></span>
                           <span>{t.has_script ? "📜" : "📝"}</span>
                           <span className="tree-node-name" style={{ fontSize: 12 }}>
                             {t.case_code ? `${t.case_code} · ` : ""}{t.name}
                           </span>
+                          {(t.case_count || casesByFlow[t.id]?.length) ? (
+                            <span className="tree-count">{t.case_count ?? casesByFlow[t.id]?.length}</span>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1266,7 +1390,7 @@ function TestCasesContent() {
                 const modKey = `mod:${mCode}`;
                 const isModExp = expandedNodes[modKey] ?? (modFilter === mCode);
                 const isModActive = modFilter === mCode && !selectedFolderId;
-                const countInMod = tasks.filter((t) => t.module_code.toUpperCase() === mCode).length;
+                const countInMod = flowTasks.filter((t) => t.module_code.toUpperCase() === mCode).length;
                 const hasCtx = modMap[mCode]?.has_locator_context;
                 return (
                   <div key={mCode} style={{ marginTop: 2 }}>
@@ -1365,7 +1489,7 @@ function TestCasesContent() {
               {folderPathNames.map((fn, idx) => (
                 <span key={idx} className="row" style={{ gap: 6, alignItems: "center" }}>
                   <span className="muted">›</span>
-                  <span className="badge ai">📁 {fn}</span>
+                  <span className="badge ai">{fn}</span>
                 </span>
               ))}
             </div>
@@ -1376,7 +1500,7 @@ function TestCasesContent() {
               className="grow"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Tìm mã TC-..., tên Test Case, nguồn Bug hoặc Task Function..."
+              placeholder="Tìm luồng hoặc test case theo mã, tên, module, thư mục, nguồn Bug / Task Function..."
               style={{ minWidth: 220 }}
             />
             <select value={scriptFilter} onChange={(e) => setScriptFilter(e.target.value)} style={{ width: 195 }}>
@@ -1388,115 +1512,223 @@ function TestCasesContent() {
           </div>
 
           {loading ? (
-            <div className="muted" style={{ padding: 24, textAlign: "center" }}>Đang tải danh sách Test Case…</div>
-          ) : filteredTasks.length === 0 ? (
+            <div className="muted" style={{ padding: 24, textAlign: "center" }}>Đang tải danh sách luồng…</div>
+          ) : filteredFlows.length === 0 && filteredOrphans.length === 0 ? (
             <div className="empty" style={{ padding: 28 }}>
-              Chưa có Test Case nào khớp bộ lọc. Hãy bấm <b>✨ AI Sinh Test Case</b> để tạo nhanh từ Bug hoặc Task Function!
+              Chưa có luồng hoặc test case nào khớp bộ lọc. Hãy bấm <b>Sinh test case bằng AI</b> để tạo nhanh từ Bug hoặc Task Function.
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>
               <table>
                 <thead>
                   <tr>
-                    <th style={{ width: 118 }}>Mã Case</th>
-                    <th>Tiêu đề &amp; Nguồn gốc sinh Script</th>
+                    <th style={{ width: 118 }}>Mã</th>
+                    <th>Luồng thao tác &amp; Test case</th>
                     <th style={{ width: 82 }}>Bước</th>
-                    <th style={{ width: 190 }}>Test Script &amp; Cập nhật cuối</th>
-                    <th style={{ width: 175 }}>Thao tác</th>
+                    <th style={{ width: 190 }}>Test script &amp; Cập nhật cuối</th>
+                    <th style={{ width: 230 }}>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredTasks.map((t) => {
+                  {filteredFlows.map((t) => {
                     const mm = MODE_LABEL[(t.automation_mode || "AUTO") as AutomationMode] || MODE_LABEL.AUTO;
                     const stepCount = t.test_steps?.length || t.steps?.length || 0;
                     const updatedLabel = fmtDateTime(t.script_updated_at || t.updated_at);
+                    const kw = q.trim().toLowerCase();
+                    const allCases = casesByFlow[t.id] || [];
+                    const ownHit = !kw || flowOwnHay(t).includes(kw);
+                    const shownCases = ownHit ? allCases : allCases.filter((c) => caseHay(c).includes(kw));
+                    const caseN = t.case_count ?? allCases.length;
+                    const isExp = expandedFlows[t.id] ?? (Boolean(kw) && !ownHit && shownCases.length > 0);
                     return (
-                      <tr key={t.id}>
-                        <td>
-                          <strong style={{ fontSize: 12, fontFamily: "ui-monospace, monospace", color: "var(--brand)" }}>
-                            {t.case_code || "TC-GEN"}
-                          </strong>
-                          <div>
-                            <span
-                              className="badge"
-                              style={{ background: getModuleColor(t.module_code), color: "#fff", border: 0, fontSize: 10, marginTop: 2 }}
+                      <Fragment key={t.id}>
+                        <tr onDoubleClick={() => void openStudio(t)}>
+                          <td>
+                            <strong style={{ fontSize: 12, fontFamily: "ui-monospace, monospace", color: "var(--brand)" }}>
+                              {t.case_code || "FLOW"}
+                            </strong>
+                            <div>
+                              <span
+                                className="badge"
+                                style={{ background: getModuleColor(t.module_code), color: "#fff", border: 0, fontSize: 10, marginTop: 2 }}
+                              >
+                                {t.module_code}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div
+                              style={{ fontWeight: 600, cursor: "pointer", lineHeight: 1.38 }}
+                              onClick={() => void openStudio(t)}
+                              title="Nhấp để mở Studio (nhấp đúp cả dòng cũng mở)"
                             >
-                              {t.module_code}
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          <div
-                            style={{ fontWeight: 600, cursor: "pointer", lineHeight: 1.38 }}
-                            onClick={() => void openStudio(t)}
-                          >
-                            {t.name}
-                          </div>
-                          {(t.folder_id && folderMap[t.folder_id]) || t.section || t.source?.title ? (
-                            <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: "wrap" }}>
-                              {t.folder_id && folderMap[t.folder_id] && (
-                                <span className="badge">📁 {folderMap[t.folder_id].name}</span>
-                              )}
+                              {t.name}
+                            </div>
+                            <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: "wrap", alignItems: "center" }}>
+                              <button
+                                type="button"
+                                className="sm"
+                                style={{ ...NOWRAP, padding: "1px 8px", fontSize: 11 }}
+                                disabled={caseN === 0}
+                                onClick={() => setExpandedFlows((prev) => ({ ...prev, [t.id]: !isExp }))}
+                                title="Xem các test case được ghi nhận dưới luồng này"
+                              >
+                                {isExp ? "Thu gọn" : "Xem"} {caseN} test case
+                              </button>
+                              {t.folder_id && folderMap[t.folder_id] && <span className="badge">{folderMap[t.folder_id].name}</span>}
                               {t.section && <span className="badge">{t.section}</span>}
                               {t.source?.title && (
                                 <span className="badge ai" style={{ whiteSpace: "normal", textAlign: "left" }}>
-                                  {t.source.kind === "bug" ? "🐞 Bug:" : t.source.kind === "function" ? "📋 Task Function:" : "📄 Nguồn:"}{" "}
+                                  {t.source.kind === "bug" ? "Bug:" : t.source.kind === "function" ? "Task Function:" : "Nguồn:"}{" "}
                                   {t.source.url ? (
-                                    <a href={t.source.url} target="_blank" rel="noopener noreferrer">{t.source.title} ↗</a>
+                                    <a href={t.source.url} target="_blank" rel="noopener noreferrer">{t.source.title}</a>
                                   ) : (
                                     t.source.title
                                   )}
                                 </span>
                               )}
                             </div>
-                          ) : null}
-                        </td>
-                        <td>{stepCount} bước</td>
-                        <td>
-                          <div className="row" style={{ gap: 6 }}>
-                            <span className={`badge ${mm.cls}`}>{mm.label}</span>
-                            {t.automation_mode !== "MANUAL" && (
-                              t.runnable || t.has_script ? (
-                                <span style={{ color: "#16a34a", fontWeight: 700, fontSize: 12 }}>● Đã có Script</span>
-                              ) : (
-                                <span className="muted" style={{ fontSize: 12 }}>Chưa sinh Script</span>
-                              )
-                            )}
-                          </div>
-                          {t.has_script && updatedLabel && (
-                            <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
-                              Cập nhật: {updatedLabel}
+                          </td>
+                          <td>{stepCount} bước</td>
+                          <td>
+                            <div className="row" style={{ gap: 6 }}>
+                              <span className={`badge ${mm.cls}`}>{mm.label}</span>
+                              {t.automation_mode !== "MANUAL" && (
+                                t.runnable || t.has_script ? (
+                                  <span style={{ color: "#16a34a", fontWeight: 700, fontSize: 12 }}>Đã có script</span>
+                                ) : (
+                                  <span className="muted" style={{ fontSize: 12 }}>Chưa sinh script</span>
+                                )
+                              )}
                             </div>
-                          )}
-                        </td>
-                        <td style={{ whiteSpace: "nowrap" }}>
-                          <div className="row" style={{ gap: 5, flexWrap: "nowrap", alignItems: "center" }}>
-                            <button type="button" className="sm primary" onClick={() => void openStudio(t)}>
-                              {t.has_script ? "Studio" : "✨ AI"}
-                            </button>
-                            {t.automation_mode !== "MANUAL" && (t.runnable || t.has_script) && (
+                            {t.has_script && updatedLabel && (
+                              <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
+                                Cập nhật: {updatedLabel}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ whiteSpace: "nowrap" }}>
+                            <div className="row" style={{ gap: 5, flexWrap: "nowrap", alignItems: "center" }}>
+                              <button type="button" className="sm primary" style={NOWRAP} onClick={() => void openStudio(t)}>
+                                {t.has_script ? "Studio" : "Sinh script"}
+                              </button>
+                              {t.automation_mode !== "MANUAL" && (t.runnable || t.has_script) && (
+                                <button
+                                  type="button"
+                                  className="sm"
+                                  style={NOWRAP}
+                                  title="Chạy ngay và xem log thời gian thực"
+                                  onClick={() => void quickRunTask(t)}
+                                >
+                                  Chạy
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="sm"
-                                title="Chạy ngay và xem log thời gian thực"
-                                onClick={() => void quickRunTask(t)}
+                                style={NOWRAP}
+                                title="Nhân bản luồng"
+                                onClick={() => void duplicateTaskTo(t.id, t.module_code, t.folder_id || null)}
                               >
-                                ▶
+                                Nhân bản
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              className="sm"
-                              title="Nhân bản / Copy Test Case"
-                              onClick={() => void duplicateTaskTo(t.id, t.module_code, t.folder_id || null)}
-                            >
-                              ⧉
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
+                            </div>
+                          </td>
+                        </tr>
+                        {isExp && shownCases.length > 0 && (
+                          <tr>
+                            <td colSpan={5} style={{ background: "var(--panel-alt)", padding: "6px 12px 8px 36px" }}>
+                              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                {shownCases.map((c) => (
+                                  <div
+                                    key={c.id}
+                                    className="row"
+                                    style={{ gap: 10, alignItems: "baseline", fontSize: 12.5, cursor: "pointer" }}
+                                    onClick={() => void openStudio(c)}
+                                    title="Mở Studio của luồng chứa test case này"
+                                  >
+                                    <span style={{ fontFamily: "ui-monospace, monospace", color: "var(--brand)", minWidth: 84 }}>
+                                      {c.case_code || "TC"}
+                                    </span>
+                                    <span>{c.name}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
+                  {filteredOrphans.length > 0 && (
+                    <>
+                      <tr>
+                        <td colSpan={5} style={{ background: "var(--panel-alt)", fontWeight: 700, fontSize: 12.5 }}>
+                          Chưa gắn luồng · {filteredOrphans.length} test case
+                          <span className="muted" style={{ fontWeight: 400, marginLeft: 8 }}>
+                            Chọn luồng cùng module rồi bấm Gắn để test case dùng chung script của luồng đó.
+                          </span>
+                        </td>
+                      </tr>
+                      {filteredOrphans.map((c) => {
+                        const choices = flowTasks.filter((f) => f.module_code.toUpperCase() === c.module_code.toUpperCase());
+                        const sel = attachSel[c.id] || "";
+                        return (
+                          <tr key={c.id}>
+                            <td>
+                              <strong style={{ fontSize: 12, fontFamily: "ui-monospace, monospace", color: "var(--brand)" }}>
+                                {c.case_code || "TC-GEN"}
+                              </strong>
+                              <div>
+                                <span
+                                  className="badge"
+                                  style={{ background: getModuleColor(c.module_code), color: "#fff", border: 0, fontSize: 10, marginTop: 2 }}
+                                >
+                                  {c.module_code}
+                                </span>
+                              </div>
+                            </td>
+                            <td colSpan={2}>
+                              <div style={{ fontWeight: 600 }}>{c.name}</div>
+                              {c.section && <span className="badge" style={{ marginTop: 4 }}>{c.section}</span>}
+                            </td>
+                            <td colSpan={2}>
+                              <div className="row" style={{ gap: 6, flexWrap: "nowrap", alignItems: "center" }}>
+                                <select
+                                  value={sel}
+                                  onChange={(e) => setAttachSel((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                                  style={{ minWidth: 160, flex: 1 }}
+                                >
+                                  <option value="">-- Chọn luồng --</option>
+                                  {choices.map((f) => (
+                                    <option key={f.id} value={f.id}>{f.name}</option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  className="sm primary"
+                                  style={NOWRAP}
+                                  disabled={!sel}
+                                  onClick={() => void attachCaseToFlow(c.id, sel)}
+                                >
+                                  Gắn
+                                </button>
+                                <button
+                                  type="button"
+                                  className="sm"
+                                  style={NOWRAP}
+                                  title="Dùng test case này làm luồng mới và sinh script cho nó"
+                                  onClick={() => void openStudio(c)}
+                                >
+                                  Dùng làm luồng
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1504,14 +1736,14 @@ function TestCasesContent() {
         </div>
       </div>
 
-      {/* ================= Studio Test Case -> Commented Playwright Script ================= */}
+      {/* ================= Studio luồng: các bước (trái) + AI / Script / Chạy (phải) ================= */}
       {studioTask && (
         <div
           className="modal-backdrop"
           onClick={() => setStudioTask(null)}
           role="dialog"
           aria-modal="true"
-          aria-label="Studio Test Case và Test Script"
+          aria-label="Studio luồng và test script"
         >
           <div
             className="modal-box"
@@ -1520,9 +1752,6 @@ function TestCasesContent() {
           >
             <div className="modal-head">
               <div className="row" style={{ gap: 8, alignItems: "center", minWidth: 0, flexWrap: "wrap" }}>
-                <span className="badge ai" style={{ fontFamily: "ui-monospace, monospace" }}>
-                  {studioTask.case_code || "TEST CASE"}
-                </span>
                 <span
                   className="badge"
                   style={{ background: getModuleColor(studioTask.module_code), color: "#fff", border: 0 }}
@@ -1532,61 +1761,44 @@ function TestCasesContent() {
                 <strong style={{ fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 540 }}>
                   {studioTitle}
                 </strong>
-                {studioTask.has_script && (
-                  <span className="badge ok">
-                    ✓ Đã có Script
-                    {studioTask.script_updated_at ? ` · Cập nhật ${fmtDateTime(studioTask.script_updated_at)}` : ""}
+                {studioFolderName && <span className="badge" title="Thư mục">{studioFolderName}</span>}
+                {studioVersion ? (
+                  <span className="badge ok" title="Phiên bản script đang dùng">
+                    Phiên bản {studioVersion}
+                    {studioTask.script_updated_at ? ` · ${fmtDateTime(studioTask.script_updated_at)}` : ""}
                   </span>
+                ) : (
+                  <span className="badge">Chưa có script</span>
                 )}
-                {hasUnsavedScript && (
-                  <span className="badge warn">● Có bản nháp chưa lưu</span>
-                )}
+                {studioTask.case_count ? <span className="badge ai">{studioTask.case_count} test case</span> : null}
+                {hasUnsavedScript && <span className="badge warn">Có bản nháp chưa lưu</span>}
               </div>
-              <button type="button" className="sm" onClick={() => setStudioTask(null)}>Đóng ✕</button>
+              <button type="button" className="sm" style={NOWRAP} onClick={() => setStudioTask(null)}>Đóng</button>
             </div>
 
             <div className="modal-body" style={{ overflowY: "auto" }}>
-              {/* Thanh nguồn gốc Bug / Task Function rõ ràng */}
-              <div className="notice" style={{ marginBottom: 10, padding: "8px 12px", fontSize: 12.5 }}>
-                <strong>Nguồn gốc kịch bản: </strong>
-                {studioTask.source?.title ? (
-                  <>
-                    <span>{studioTask.source.kind === "bug" ? "🐞 Bug:" : "📋 Task Function:"} </span>
-                    {studioTask.source.url ? (
-                      <a href={studioTask.source.url} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 600 }}>
-                        {studioTask.source.title} ↗
-                      </a>
+              <details className="card" style={{ marginBottom: 10, padding: "8px 12px" }}>
+                <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>Thông tin luồng</summary>
+                <div style={{ marginTop: 8 }}>
+                  <div className="notice" style={{ marginBottom: 8, padding: "6px 10px", fontSize: 12.5 }}>
+                    <strong>Nguồn gốc: </strong>
+                    {studioTask.source?.title ? (
+                      <>
+                        <span>{studioTask.source.kind === "bug" ? "Bug: " : "Task Function: "}</span>
+                        {studioTask.source.url ? (
+                          <a href={studioTask.source.url} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 600 }}>
+                            {studioTask.source.title}
+                          </a>
+                        ) : (
+                          <b>{studioTask.source.title}</b>
+                        )}
+                      </>
                     ) : (
-                      <b>{studioTask.source.title}</b>
+                      <span className="muted">Luồng tạo trực tiếp trong kho</span>
                     )}
-                  </>
-                ) : (
-                  <span className="muted">Test Case tạo trực tiếp trong Kho Test Case</span>
-                )}
-              </div>
-
-              {studioMsg && (
-                <div className={studioMsg.ok ? "notice" : "err"} role={studioMsg.ok ? "status" : "alert"} style={{ marginBottom: 10 }}>
-                  {studioMsg.text}
-                </div>
-              )}
-
-              <div className="tc-studio-grid">
-                {/* Cột trái: Thông tin & Thẻ từng bước Test Case */}
-                <div className="card" style={{ marginBottom: 0 }}>
-                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                    <strong>1. Thông tin &amp; Các bước kiểm thử</strong>
-                    <button type="button" className="sm" disabled={studioBusy} onClick={() => void saveStudioMetadata()}>
-                      💾 Lưu Test Case
-                    </button>
                   </div>
-                  <p className="muted" style={{ fontSize: 12, marginTop: 0, marginBottom: 10 }}>
-                    Bạn chỉ cần mô tả các bước rõ ràng bằng lời bên dưới, AI sẽ tự phân tích để sinh Script Playwright tương ứng — không bắt buộc dán codegen trước.
-                  </p>
-
-                  <label>Tiêu đề Test Case</label>
+                  <label style={{ marginTop: 0 }}>Tên luồng</label>
                   <input value={studioTitle} onChange={(e) => setStudioTitle(e.target.value)} />
-
                   <div className="grid-2" style={{ gap: 8 }}>
                     <div>
                       <label>Thư mục lưu trữ</label>
@@ -1595,12 +1807,12 @@ function TestCasesContent() {
                         {folders
                           .filter((f) => f.module_code.toUpperCase() === studioTask.module_code.toUpperCase())
                           .map((f) => (
-                            <option key={f.id} value={f.id}>📁 {f.name}</option>
+                            <option key={f.id} value={f.id}>{f.name}</option>
                           ))}
                       </select>
                     </div>
                     <div>
-                      <label>Luồng kiểm thử của bạn</label>
+                      <label>Nhóm luồng</label>
                       <input
                         value={studioSection}
                         onChange={(e) => setStudioSection(e.target.value)}
@@ -1624,10 +1836,8 @@ function TestCasesContent() {
                       <input value={studioRolesText} onChange={(e) => setStudioRolesText(e.target.value)} placeholder="Ví dụ: Quản trị viên" />
                     </div>
                   </div>
-
                   <label>Tiền điều kiện</label>
                   <textarea rows={2} value={studioPreconditions} onChange={(e) => setStudioPreconditions(e.target.value)} placeholder="Mỗi dòng một điều kiện tiên quyết..." />
-
                   <div style={{ margin: "10px 0" }}>
                     <SwitchToggle
                       checked={studioWrites}
@@ -1635,62 +1845,106 @@ function TestCasesContent() {
                       label="Tạo hoặc sửa dữ liệu trên Staging với tiền tố [AI TEST]"
                     />
                   </div>
+                  <div className="row" style={{ justifyContent: "flex-end" }}>
+                    <button type="button" className="sm" style={NOWRAP} disabled={studioBusy} onClick={() => void saveStudioMetadata()}>
+                      Lưu thông tin
+                    </button>
+                  </div>
+                </div>
+              </details>
 
-                  <StepCardsEditor steps={studioSteps} onChange={setStudioSteps} />
+              {studioMsg && (
+                <div className={studioMsg.ok ? "notice" : "err"} role={studioMsg.ok ? "status" : "alert"} style={{ marginBottom: 10 }}>
+                  {studioMsg.text}
+                </div>
+              )}
+
+              {failedRun && (
+                <div className="err" role="alert" style={{ marginBottom: 10 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    Lần chạy gần nhất thất bại{failedRun.failed_step ? ` tại bước: ${failedRun.failed_step}` : ""}
+                  </div>
+                  {failedRun.error && (
+                    <div style={{ whiteSpace: "pre-wrap", fontSize: 12, marginTop: 4, maxHeight: 120, overflowY: "auto" }}>
+                      {failedRun.error}
+                    </div>
+                  )}
+                  <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "nowrap" }}>
+                    <button type="button" className="sm" style={NOWRAP} onClick={() => setLiveModalExecId(failedRun.id)}>
+                      Xem kết quả
+                    </button>
+                    <button
+                      type="button"
+                      className="sm primary"
+                      style={NOWRAP}
+                      disabled={studioBusy || studioMode === "MANUAL"}
+                      onClick={() => void runUnifiedAiScript(Boolean(studioScript.trim()), failedRun.id)}
+                    >
+                      Sửa bằng AI
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="tc-studio-grid">
+                {/* Cột trái: Các bước thao tác (chỉ đọc, đọc trực tiếp từ code trong trình soạn) */}
+                <div className="card" style={{ marginBottom: 0, alignSelf: "start" }}>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", marginBottom: 4 }}>
+                    <strong>Các bước thao tác</strong>
+                    <span className="muted" style={{ fontSize: 12 }}>{liveSteps.length} bước</span>
+                  </div>
+                  <p className="muted" style={{ fontSize: 12, marginTop: 0, marginBottom: 10 }}>
+                    Danh sách tự cập nhật theo các lệnh <code>step(...)</code> trong code bên phải.
+                  </p>
+                  {liveSteps.length === 0 ? (
+                    <div className="muted" style={{ fontSize: 12.5 }}>
+                      Chưa có bước nào. Hãy sinh script bằng AI hoặc thêm lệnh step vào code.
+                    </div>
+                  ) : (
+                    <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+                      {liveSteps.map((st) => (
+                        <li key={st.step_no} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                          <span
+                            style={{
+                              flexShrink: 0,
+                              width: 22,
+                              height: 22,
+                              borderRadius: 11,
+                              background: "var(--panel-alt)",
+                              border: "1px solid var(--line)",
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            {st.step_no}
+                          </span>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.4 }}>{st.action}</div>
+                            {st.test_data ? (
+                              <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>Dữ liệu: {st.test_data}</div>
+                            ) : null}
+                            {st.expected_result ? (
+                              <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>Kỳ vọng: {st.expected_result}</div>
+                            ) : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
                 </div>
 
-                {/* Cột phải: Khung AI hợp nhất + ScriptEditor + Chạy thử */}
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {/* Cột phải: Khung AI + ScriptEditor + Chạy */}
+                <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
                   <div className="card" style={{ marginBottom: 0 }}>
                     <strong style={{ display: "block", marginBottom: 4 }}>
-                      2. AI Sinh &amp; Tinh chỉnh Script Playwright theo từng bước
+                      AI sinh &amp; tinh chỉnh script Playwright
                     </strong>
                     <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-                      Tất cả thao tác AI gom tại đây: sinh mới từ các bước bên trái, hoặc nhập yêu cầu chỉnh sửa trực tiếp cho script đang mở.
+                      Sinh mới script cho luồng, hoặc nhập yêu cầu chỉnh sửa trực tiếp cho script đang mở.
                     </div>
-
-                    {lastFailedExec && attachLastFailure && (
-                      <div
-                        className="row"
-                        style={{
-                          marginBottom: 8,
-                          padding: "6px 10px",
-                          borderRadius: 8,
-                          border: "1px solid rgba(220, 38, 38, 0.35)",
-                          background: "rgba(220, 38, 38, 0.06)",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          gap: 8,
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: "#b91c1c",
-                            fontWeight: 500,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            flex: 1,
-                            minWidth: 0,
-                          }}
-                          title={`${lastFailedExec.failed_step ? `[${lastFailedExec.failed_step}] ` : ""}${lastFailedExec.error}`}
-                        >
-                          ⚠ AI sẽ tự đọc lỗi gần nhất:{" "}
-                          <b>{lastFailedExec.failed_step ? `[${lastFailedExec.failed_step}] ` : ""}</b>
-                          {lastFailedExec.error || "Xem log chi tiết"}
-                        </span>
-                        <button
-                          type="button"
-                          className="sm"
-                          style={{ border: 0, background: "transparent", padding: "0 4px", flexShrink: 0 }}
-                          title="Không tự gửi lỗi lần chạy này"
-                          onClick={() => setAttachLastFailure(false)}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    )}
 
                     <textarea
                       rows={2}
@@ -1703,35 +1957,37 @@ function TestCasesContent() {
                       <button
                         type="button"
                         className="sm"
-                        style={{ flexShrink: 0 }}
+                        style={{ flexShrink: 0, ...NOWRAP }}
                         onClick={() => setShowSelectorBox((v) => !v)}
                       >
-                        {showSelectorBox ? "▾ Ẩn Selector" : "🎯 Selector mẫu"}
+                        {showSelectorBox ? "Ẩn selector" : "Selector mẫu"}
                       </button>
 
                       <div className="row" style={{ gap: 6, flexShrink: 0, flexWrap: "nowrap" }}>
                         <button
                           type="button"
                           className="primary sm"
+                          style={NOWRAP}
                           disabled={studioBusy || studioMode === "MANUAL"}
                           onClick={() => void runUnifiedAiScript(false)}
                         >
                           {studioBusy && studioBusyMode === "gen"
                             ? `Đang sinh… ${studioBusySec}s`
                             : studioScript
-                              ? "✨ Sinh lại"
-                              : "✨ AI Sinh Script"}
+                              ? "Sinh lại"
+                              : "Sinh bằng AI"}
                         </button>
                         {studioScript.trim() && (
                           <button
                             type="button"
                             className="sm"
+                            style={NOWRAP}
                             disabled={studioBusy || studioMode === "MANUAL"}
                             onClick={() => void runUnifiedAiScript(true)}
                           >
                             {studioBusy && studioBusyMode === "refine"
                               ? `Đang sửa… ${studioBusySec}s`
-                              : "✨ AI Sửa code"}
+                              : "AI sửa code"}
                           </button>
                         )}
                       </div>
@@ -1750,7 +2006,7 @@ function TestCasesContent() {
                           <SwitchToggle
                             checked={saveLocatorToMod}
                             onChange={setSaveLocatorToMod}
-                            label={`Lưu Selector này dùng chung cho các Test Case khác của Module ${studioTask.module_code}`}
+                            label={`Lưu selector này dùng chung cho các luồng khác của Module ${studioTask.module_code}`}
                           />
                         </div>
                       </div>
@@ -1781,29 +2037,23 @@ function TestCasesContent() {
 
                     <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginTop: 8, gap: 8 }}>
                       <span className="muted" style={{ fontSize: 12 }}>
-                        {hasUnsavedScript ? "⚠ Bạn đang xem bản nháp chưa lưu vào hệ thống." : ""}
+                        {hasUnsavedScript ? "Bạn đang xem bản nháp chưa lưu vào hệ thống." : ""}
                       </span>
                       <button
                         type="button"
                         className="sm primary"
+                        style={NOWRAP}
                         disabled={studioBusy}
                         onClick={() => void saveScriptAndParamsNow()}
                       >
-                        💾 Lưu thay đổi
+                        Lưu thay đổi
                       </button>
                     </div>
                   </div>
 
-                  {/* Chạy thử trên Staging */}
+                  {/* Chạy trên Staging */}
                   <div className="card" style={{ marginBottom: 0 }}>
-                    <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                      <strong style={{ fontSize: 12.5 }}>3. Chạy thử ngay trên Staging</strong>
-                      {lastStudioExecId && (
-                        <button type="button" className="sm" onClick={() => setLiveModalExecId(lastStudioExecId)}>
-                          📊 Xem nhật ký chạy gần nhất
-                        </button>
-                      )}
-                    </div>
+                    <strong style={{ fontSize: 12.5 }}>Chạy script của luồng</strong>
                     <div className="row" style={{ gap: 8, marginTop: 6, flexWrap: "wrap", alignItems: "end" }}>
                       <div className="grow" style={{ minWidth: 180 }}>
                         <label style={{ marginTop: 0, fontSize: 11.5 }}>Tài khoản Staging muốn dùng</label>
@@ -1826,16 +2076,38 @@ function TestCasesContent() {
                           </select>
                         </div>
                       )}
+                      <div style={{ width: 100 }}>
+                        <label style={{ marginTop: 0, fontSize: 11.5, whiteSpace: "nowrap" }}>Số lần chạy</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={runCount}
+                          onChange={(e) => {
+                            const v = parseInt(e.target.value, 10);
+                            setRunCount(Number.isNaN(v) ? 1 : Math.min(50, Math.max(1, v)));
+                          }}
+                        />
+                      </div>
                       <button
                         type="button"
                         className="primary sm"
+                        style={NOWRAP}
                         disabled={studioBusy || !studioScript.trim() || stagingAccounts.length === 0 || studioMode === "MANUAL" || hasUnsavedScript}
-                        title={hasUnsavedScript ? 'Hãy bấm "Lưu thay đổi" trước khi chạy' : "Chạy trực tiếp trên Runner và xem log thời gian thực"}
+                        title={hasUnsavedScript ? 'Hãy bấm "Lưu thay đổi" trước khi chạy' : "Chạy trên Runner và xem log thời gian thực"}
                         onClick={() => void runFromStudio()}
                       >
-                        ▶ Chạy thử ngay
+                        {runCount > 1 ? `Chạy ${runCount} lần` : "Chạy"}
                       </button>
                     </div>
+                    <div className="muted" style={{ fontSize: 11.5, marginTop: 6 }}>
+                      Mỗi lần chạy mở một Chrome mới; chỉ xem trực tiếp được một Chrome.
+                    </div>
+                    {studioQueued > 0 && !liveModalExecId && (
+                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }} role="status">
+                        Đã xếp hàng {studioQueued} lần chạy, hệ thống sẽ báo khi xong
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1855,8 +2127,8 @@ function TestCasesContent() {
         >
           <div className="modal-box" style={{ maxWidth: 1060, width: "95vw", maxHeight: "92vh" }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <strong>✨ AI Sinh Test Case từ Mô tả Bug / Task Function</strong>
-              <button type="button" className="sm" onClick={() => setAiModalOpen(false)}>Đóng ✕</button>
+              <strong>Sinh test case bằng AI từ Bug / Task Function</strong>
+              <button type="button" className="sm" onClick={() => setAiModalOpen(false)}>Đóng</button>
             </div>
             <div className="modal-body" style={{ overflowY: "auto" }}>
               <div className="subtabs" style={{ marginBottom: 12 }}>
@@ -1865,21 +2137,21 @@ function TestCasesContent() {
                   className={`subtab${aiSourceTab === "bug" ? " active" : ""}`}
                   onClick={() => setAiSourceTab("bug")}
                 >
-                  🐞 Từ Danh sách Bug
+                  Từ danh sách Bug
                 </button>
                 <button
                   type="button"
                   className={`subtab${aiSourceTab === "function" ? " active" : ""}`}
                   onClick={() => setAiSourceTab("function")}
                 >
-                  📋 Từ Task Function
+                  Từ Task Function
                 </button>
                 <button
                   type="button"
                   className={`subtab${aiSourceTab === "manual" ? " active" : ""}`}
                   onClick={() => setAiSourceTab("manual")}
                 >
-                  ✍ Tự nhập mô tả
+                  Tự nhập mô tả
                 </button>
               </div>
 
@@ -2000,7 +2272,6 @@ function TestCasesContent() {
                           )
                         }
                       >
-                        <span>{active ? "✓" : "+"}</span>
                         <span>{sc.label}</span>
                       </button>
                     );
@@ -2026,7 +2297,7 @@ function TestCasesContent() {
 
               <div className="row" style={{ justifyContent: "flex-end", marginTop: 10 }}>
                 <button type="button" className="primary" disabled={aiBusy} onClick={() => void runAiGenerateCases()}>
-                  {aiBusy ? "AI đang phân tích…" : "✨ Phân tích & Sinh Test Case"}
+                  {aiBusy ? "AI đang phân tích…" : "Sinh test case"}
                 </button>
               </div>
 
@@ -2042,13 +2313,17 @@ function TestCasesContent() {
               {aiDrafts.length > 0 && (
                 <div style={{ marginTop: 14 }}>
                   <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 8, flexWrap: "wrap" }}>
-                    <strong>Xem trước &amp; Rà soát {aiDrafts.length} Test Case do AI đề xuất</strong>
+                    <div>
+                      <strong>Xem trước &amp; Rà soát {aiDrafts.length} test case do AI đề xuất</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {targetLabel
+                          ? `Sẽ thêm vào ${targetLabel}.`
+                          : "Chưa chọn luồng/thư mục: hệ thống tự gắn vào luồng cùng module và tên luồng nếu tìm thấy."}
+                      </div>
+                    </div>
                     <div className="row" style={{ gap: 6 }}>
-                      <button type="button" className="sm" disabled={savingDrafts} onClick={() => void saveSelectedDrafts(false)}>
-                        {savingDrafts ? "Đang lưu…" : "💾 Lưu vào Kho Test Case"}
-                      </button>
-                      <button type="button" className="sm primary" disabled={savingDrafts} onClick={() => void saveSelectedDrafts(true)}>
-                        {savingDrafts ? "Đang lưu…" : "💾 Lưu & Mở Studio Sinh Script"}
+                      <button type="button" className="sm primary" style={NOWRAP} disabled={savingDrafts} onClick={() => void saveSelectedDrafts()}>
+                        {savingDrafts ? "Đang lưu…" : "Lưu vào luồng"}
                       </button>
                     </div>
                   </div>
@@ -2065,7 +2340,7 @@ function TestCasesContent() {
                                 setAiDrafts((prev) => prev.map((x, j) => (j === dIdx ? { ...x, selected: !picked } : x)))
                               }
                             >
-                              {picked ? "✓ Chọn lưu" : "Bỏ qua"}
+                              {picked ? "Chọn lưu" : "Bỏ qua"}
                             </button>
                             <input
                               className="grow"
@@ -2119,8 +2394,8 @@ function TestCasesContent() {
         <div className="modal-backdrop" onClick={() => setModCtxModalOpen(false)} role="dialog" aria-modal="true">
           <div className="modal-box" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <strong>⚙ Selector mẫu dùng chung cho Module</strong>
-              <button type="button" className="sm" onClick={() => setModCtxModalOpen(false)}>Đóng ✕</button>
+              <strong>Selector mẫu dùng chung cho Module</strong>
+              <button type="button" className="sm" onClick={() => setModCtxModalOpen(false)}>Đóng</button>
             </div>
             <div className="modal-body">
               <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
@@ -2157,7 +2432,7 @@ function TestCasesContent() {
               {modCtxMsg && <div className={modCtxMsg.ok ? "notice" : "err"} style={{ marginTop: 8 }}>{modCtxMsg.text}</div>}
               <div className="row" style={{ justifyContent: "flex-end", marginTop: 10 }}>
                 <button type="button" className="primary" disabled={modCtxBusy} onClick={() => void saveModCtx()}>
-                  {modCtxBusy ? "Đang lưu…" : `💾 Lưu ngữ cảnh cho ${modCtxCode}`}
+                  {modCtxBusy ? "Đang lưu…" : `Lưu ngữ cảnh cho ${modCtxCode}`}
                 </button>
               </div>
             </div>
@@ -2170,8 +2445,8 @@ function TestCasesContent() {
         <div className="modal-backdrop" onClick={() => setNewCaseOpen(false)} role="dialog" aria-modal="true">
           <div className="modal-box" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <strong>+ Tạo Test Case thủ công</strong>
-              <button type="button" className="sm" onClick={() => setNewCaseOpen(false)}>Đóng ✕</button>
+              <strong>Tạo luồng mới</strong>
+              <button type="button" className="sm" onClick={() => setNewCaseOpen(false)}>Đóng</button>
             </div>
             <div className="modal-body">
               <div className="grid-2" style={{ gap: 10 }}>
@@ -2184,7 +2459,7 @@ function TestCasesContent() {
                   </select>
                 </div>
                 <div>
-                  <label>Luồng kiểm thử</label>
+                  <label>Nhóm luồng (tùy chọn)</label>
                   <input value={newSection} onChange={(e) => setNewSection(e.target.value)} placeholder="Ví dụ: Tạo phiếu bảo trì" />
                 </div>
                 <div>
@@ -2196,14 +2471,14 @@ function TestCasesContent() {
                   </select>
                 </div>
               </div>
-              <label>Tiêu đề Test Case</label>
+              <label>Tên luồng</label>
               <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Ví dụ: Kiểm tra tìm kiếm phiếu theo mã..." />
               <div style={{ marginTop: 10 }}>
                 <StepCardsEditor steps={newSteps} onChange={setNewSteps} />
               </div>
               <div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
                 <button type="button" className="primary" disabled={newBusy || !newTitle.trim()} onClick={() => void saveManualNewCase()}>
-                  {newBusy ? "Đang tạo…" : "Lưu & Mở Studio"}
+                  {newBusy ? "Đang tạo…" : "Tạo luồng & mở Studio"}
                 </button>
               </div>
             </div>
@@ -2230,7 +2505,7 @@ function TestCasesContent() {
               setCtxMenu(null);
             }}
           >
-            <span>📁 Tạo thư mục con</span>
+            <span>Tạo thư mục con</span>
           </button>
           {ctxMenu.kind === "folder" && (
             <button
@@ -2246,7 +2521,7 @@ function TestCasesContent() {
                 setCtxMenu(null);
               }}
             >
-              <span>✏ Đổi tên thư mục</span>
+              <span>Đổi tên thư mục</span>
             </button>
           )}
           {ctxMenu.kind !== "module" && (
@@ -2259,7 +2534,7 @@ function TestCasesContent() {
                   setCtxMenu(null);
                 }}
               >
-                <span>📄 Sao chép</span>
+                <span>Sao chép</span>
                 <span className="muted">Ctrl+C</span>
               </button>
               <button
@@ -2269,7 +2544,7 @@ function TestCasesContent() {
                   setCtxMenu(null);
                 }}
               >
-                <span>✂ Cắt di chuyển</span>
+                <span>Cắt di chuyển</span>
                 <span className="muted">Ctrl+X</span>
               </button>
               {ctxMenu.kind === "task" && (
@@ -2281,7 +2556,7 @@ function TestCasesContent() {
                     if (t) void duplicateTaskTo(t.id, t.module_code, t.folder_id || null);
                   }}
                 >
-                  <span>⧉ Nhân bản tại chỗ</span>
+                  <span>Nhân bản tại chỗ</span>
                 </button>
               )}
             </>
@@ -2295,7 +2570,7 @@ function TestCasesContent() {
                 setCtxMenu(null);
               }}
             >
-              <span>📋 Dán &ldquo;{clipboardItem.label}&rdquo;</span>
+              <span>Dán &ldquo;{clipboardItem.label}&rdquo;</span>
               <span className="muted">Ctrl+V</span>
             </button>
           )}
@@ -2318,7 +2593,7 @@ function TestCasesContent() {
                   }
                 }}
               >
-                <span>🗑 Xóa</span>
+                <span>Xóa</span>
               </button>
             </>
           )}
@@ -2330,8 +2605,8 @@ function TestCasesContent() {
         <div className="modal-backdrop" onClick={() => setFolderDialog(null)} role="dialog" aria-modal="true">
           <div className="modal-box" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <strong>{folderDialog.mode === "create" ? "📁 Tạo thư mục mới" : "✏ Đổi tên thư mục"}</strong>
-              <button type="button" className="sm" onClick={() => setFolderDialog(null)}>✕</button>
+              <strong>{folderDialog.mode === "create" ? "Tạo thư mục mới" : "Đổi tên thư mục"}</strong>
+              <button type="button" className="sm" onClick={() => setFolderDialog(null)}>Đóng</button>
             </div>
             <form onSubmit={submitFolderDialog} className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div>
@@ -2357,20 +2632,9 @@ function TestCasesContent() {
       <LiveRunModal
         executionId={liveModalExecId}
         onClose={() => setLiveModalExecId(null)}
-        onFinished={(d) => {
-          if (studioTask && d.task_id === studioTask.id && d.status === "FAILED") {
-            const firstFail = d.steps?.find((s) => s.status === "FAIL")?.name || "";
-            setLastFailedExec({
-              id: d.id,
-              error: d.error || "",
-              failed_step: firstFail,
-              steps: d.steps || [],
-              log_tail: (d.log || []).slice(-30),
-              finished_at: d.finished_at || d.queued_at,
-            });
-            setFixExecId(d.id);
-            setAttachLastFailure(true);
-          }
+        onFinished={() => {
+          // Tải lại danh sách để lần chạy gần nhất (last_run) của luồng được cập nhật
+          void loadAll(true);
         }}
         onOpenStudio={(tid, eid) => {
           const target = tasks.find((x) => x.id === tid);
@@ -2383,7 +2647,7 @@ function TestCasesContent() {
 
 export default function TestCasesPage() {
   return (
-    <Suspense fallback={<div className="muted" style={{ padding: 24 }}>Đang tải Kho Test Case…</div>}>
+    <Suspense fallback={<div className="muted" style={{ padding: 24 }}>Đang tải Kho test case &amp; test script…</div>}>
       <TestCasesContent />
     </Suspense>
   );
