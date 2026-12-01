@@ -244,6 +244,7 @@ def test_haraworks_notifications_resolve_actor_and_keep_full_text(qc):
 
 def test_pet_pulse_clears_stale_sync_failure_when_bug_source_newer(qc, session):
     import datetime as dt
+
     from app.domains.bugs.models import BugSource
     from app.domains.platform.models import Job
 

@@ -14,9 +14,8 @@ from app.core.db import get_session
 from app.core.deps import client_ip, correlation_id, current_principal, require
 from app.core.errors import AppError, AuthRequired, NotFound
 from app.core.principal import Perm, Principal
-from app.domains.automation import live_frames
+from app.domains.automation import live_frames, service
 from app.domains.automation import schedules as sched
-from app.domains.automation import service
 from app.domains.automation.models import (
     AutomationTask,
     CodeVersion,
@@ -92,7 +91,7 @@ class TaskIn(BaseModel):
     activate_immediately: bool = False
 
     @model_validator(mode="after")
-    def _ensure_name(self) -> "TaskIn":
+    def _ensure_name(self) -> TaskIn:
         resolved = (self.name or self.title or "").strip()
         if not resolved:
             raise ValueError("Cần nhập tên hoặc tiêu đề Test Case")
@@ -823,6 +822,7 @@ def list_executions(
 def automation_overview(_: Principal = Depends(current_principal), session: Session = Depends(get_session)):
     """Tổng hợp số liệu kiểm thử tự động & Active Sources chuẩn Testmo."""
     from collections import defaultdict
+
     from app.domains.knowledge.models import Module
     from app.domains.platform.models import Account
 
@@ -838,7 +838,6 @@ def automation_overview(_: Principal = Depends(current_principal), session: Sess
         session.scalars(select(CodeVersion.task_id).where(CodeVersion.status == "APPROVED")).all()
     )
     modules_map = {m.code.upper(): m for m in session.scalars(select(Module))}
-    tasks_map = {t.id: t for t in tasks}
 
     all_execs = list(session.scalars(select(Execution).order_by(Execution.queued_at.desc()).limit(1000)))
     all_tasks_map = (

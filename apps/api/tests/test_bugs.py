@@ -112,6 +112,7 @@ def test_live_module_is_derived_from_title_tags_only_when_known(session, tmp_pat
 
 def test_haraworks_client_retries_on_remote_protocol_error(monkeypatch):
     import httpx
+
     from app.domains.integrations.clients import HaraworksClient
 
     monkeypatch.setattr("app.domains.integrations.clients.time.sleep", lambda *_: None)
@@ -133,6 +134,7 @@ def test_haraworks_client_retries_on_remote_protocol_error(monkeypatch):
 
 def test_sync_all_commits_bugs_even_when_functions_fails(session, monkeypatch):
     import httpx
+
     from app.core.principal import Principal, PrincipalType
     from app.domains.integrations import service as integ
     from app.domains.platform import handlers
@@ -162,7 +164,9 @@ def test_sync_all_commits_bugs_even_when_functions_fails(session, monkeypatch):
 def test_sync_bugs_refreshes_open_bugs_for_active_status_false_and_deleted(session):
     import json
     import re
+
     import httpx
+
     from app.domains.bugs.sync import sync_bugs
     from app.domains.integrations.clients import HaraworksClient
 
@@ -175,7 +179,7 @@ def test_sync_bugs_refreshes_open_bugs_for_active_status_false_and_deleted(sessi
     session.flush()
     src.config = {"versions": {pid: "V1"}, "seen": {pid: [t_close, t_del]}, "all_tasks": {pid: False}}
     rep = service.Report("haraworks")
-    base = lambda tid, title: {
+    base = lambda tid, title: {  # noqa: E731
         "id": tid, "name": title, "status": 0, "active_Status": True, "priority": 4,
         "is_Deleted": False, "created_At": "2026-11-28T06:00:00Z", "status_Updated_At": None,
         "project_Id": pid, "assignTo": None, "approverEntity": None, "additionalInfo": [],
@@ -221,7 +225,9 @@ def test_sync_bugs_refreshes_open_bugs_for_active_status_false_and_deleted(sessi
 
 def test_status_closed_separation_classification_and_log_user_resolution(client, session):
     import json
+
     import httpx
+
     from app.domains.integrations.clients import HaraworksClient
     from app.domains.sources.sync_live import get_haraworks_task_detail
 
@@ -380,7 +386,7 @@ def test_source_default_filename_content_search_preview_and_team_dashboard(clien
     login(client, "qc_src_team")
 
     # 1. Upload không nhập title -> tự lấy tên file; tìm theo nội dung + lọc module DV5S; preview trả HTML hoàn chỉnh
-    md_bytes = "# Quy trình duyệt phiếu\n\nNội dung đặc biệt: **kích hoạt cảnh báo SLA** cho bảo trì.".encode("utf-8")
+    md_bytes = "# Quy trình duyệt phiếu\n\nNội dung đặc biệt: **kích hoạt cảnh báo SLA** cho bảo trì.".encode()
     up = client.post(
         "/api/v1/sources/upload",
         data={"kind": "code_wiki", "title": "", "module": "MAINT"},

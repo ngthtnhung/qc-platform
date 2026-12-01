@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import utcnow
 from app.core.errors import AppError, AuthRequired, Conflict, NotFound, PolicyBlocked
+from app.core.principal import Principal, PrincipalType
 from app.core.security import sha256_hex
 from app.domains.automation import rules
 from app.domains.automation.models import (
@@ -30,7 +31,6 @@ from app.domains.automation.models import (
     TaskParam,
     TestFolder,
 )
-from app.core.principal import Principal, PrincipalType
 from app.domains.platform import approvals, policy
 from app.domains.platform.audit import log_audit
 from app.domains.platform.models import Account, ApprovalRequest, Environment
@@ -138,7 +138,7 @@ def next_case_code(session: Session, module_code: str) -> str:
 def normalize_test_steps(test_steps: list[dict] | None, fallback_steps: list[str] | None = None) -> tuple[list[dict], list[str]]:
     """Chuẩn hóa danh sách bước kiểm thử [{step_no, action, test_data, expected_result}] và trích xuất steps[] văn bản."""
     cleaned: list[dict] = []
-    for idx, item in enumerate(test_steps or [], start=1):
+    for item in test_steps or []:
         if isinstance(item, str):
             act = item.strip()
             if not act:

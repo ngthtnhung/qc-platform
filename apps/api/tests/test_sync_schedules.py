@@ -184,7 +184,7 @@ def test_schedule_fails_closed_when_code_no_longer_approved_or_user_deactivated(
     out = schedules.run_due(session, utcnow() + dt.timedelta(seconds=5))
     session.commit()
     sch = session.get(ExecutionSchedule, sid)
-    assert out["failed"] == 1 and "duyệt" in sch.last_status and not session.scalars(select(Execution)).all()
+    assert out["failed"] == 1 and "phiên bản code" in sch.last_status and not session.scalars(select(Execution)).all()
     sch.next_run_at = utcnow() - dt.timedelta(minutes=1)
     session.scalar(select(User)).is_active = False
     session.commit()

@@ -282,10 +282,11 @@ def normalize_codegen(
                 [{"index": s["index"], "title": s["title"], "flow_code": s["flow_code"], "roles": s["required_roles"], "writes": s["writes"]} for s in cleaned["segments"]],
                 ensure_ascii=False,
             )
+            user_notes = (note + "\n" + cleaned.get("context_notes", "")).strip()  # không để dấu \ trong f-string (SyntaxError trên Python 3.11)
             user = (
                 f"{mod_info}Flow ưu tiên: {flow_code or '(tự nhận diện)'}\n"
                 f"Start URL trích xuất: {cleaned.get('start_url')}\n"
-                f"Ghi chú người dùng: {_clip((note + '\n' + cleaned.get('context_notes', '')).strip(), 2000)}\n"
+                f"Ghi chú người dùng: {_clip(user_notes, 2000)}\n"
                 f"Gợi ý phân đoạn: {segs_hint}\n"
                 f"Selector mong manh đã phát hiện: {json.dumps(cleaned.get('fragile_selectors', []), ensure_ascii=False)}\n\n"
                 f"<MO_TA>\n{_clip(cleaned['cleaned_code'], 28000)}\n</MO_TA>"
@@ -430,6 +431,7 @@ def _collect_source_context(
 ) -> tuple[str, str, str, dict]:
     """Lấy đầy đủ thông tin Bug hoặc Task Function từ DB + snapshot + chi tiết Haraworks (nếu khả dụng)."""
     import re
+
     from app.domains.bugs.models import Bug, BugSnapshot
     from app.domains.knowledge.models import Source, SourceVersion
     from app.domains.sources.models import SourcePassage

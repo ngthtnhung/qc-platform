@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import uuid
 
 import httpx
 import pytest
@@ -278,6 +277,7 @@ def test_ai_test_cases_to_commented_script_and_testmo_overview(qc, session):
 
 def test_tree_folders_duplicate_draft_ai_progress_bootstrap_and_account_launch(qc, session):
     from datetime import datetime, timedelta, timezone
+
     from app.core.config import get_settings
     from app.domains.automation.models import Runner
 

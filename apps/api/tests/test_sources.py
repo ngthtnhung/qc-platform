@@ -152,7 +152,7 @@ def test_upload_rejects_wrong_types_and_bad_input(qc):
     assert upload(qc, "ba_doc", "x", "a.html", b"<p>hello world text</p>").status_code == 415  # BA chỉ nhận .docx
     assert upload(qc, "ba_doc", "x", "a.docx", b"not a zip").status_code in (415, 422)
     assert upload(qc, "figma", "x", "a.docx", BA_DOC).status_code == 422  # Figma không nhận tệp
-    assert upload(qc, "ba_doc", " ", "a.docx", BA_DOC).status_code == 422
+    assert upload(qc, "ba_doc", " ", "a.docx", BA_DOC).status_code == 201  # tiêu đề trống ⇒ lấy tên tệp
 
 
 def test_lookup_returns_exact_quotes_from_all_four_source_kinds(qc, session):

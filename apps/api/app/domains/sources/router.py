@@ -18,9 +18,11 @@ from app.core.errors import AppError, NotFound
 from app.core.principal import Perm, Principal
 from app.domains.files.storage import StorageBackend, get_storage
 from app.domains.integrations import service as integ
+from app.domains.integrations.clients import HaraworksClient
 from app.domains.knowledge.models import Source, SourceVersion
 from app.domains.platform.audit import log_audit
 from app.domains.sources import ingest, search
+from app.domains.sources.hw_users import _HW_USER_NAME_CACHE, resolve_hw_user_ids  # noqa: F401  (tests truy cập qua router)
 from app.domains.sources.models import Lookup, SourcePassage
 
 router = APIRouter(tags=["sources"])
@@ -962,8 +964,6 @@ def team_qc_dashboard_tasks(_: Principal = Depends(current_principal), session: 
     }
 
 
-from app.domains.sources.hw_users import _HW_USER_NAME_CACHE, resolve_hw_user_ids
-
 _NOTI_CACHE: dict[str, tuple[float, dict]] = {}
 
 
@@ -1410,6 +1410,7 @@ def haraworks_media_proxy(
 ):
     """Proxy chỉ-đọc để preview ảnh/video/PDF đính kèm từ Haraworks ngay trong hệ thống (hỗ trợ Range 206 cho video)."""
     import mimetypes
+
     from fastapi.responses import Response
 
     u = urlparse((url or "").strip())
