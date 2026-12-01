@@ -1089,8 +1089,23 @@ def get_haraworks_notifications(force: bool = False, p: Principal = Depends(curr
     return _fetch_hw_notifications(session, p, force=force)
 
 
+def _runs_done(session: Session, p: Principal, runs_since: str) -> list[dict]:
+    """Lô chạy automation của người dùng đã xong hoàn toàn sau mốc `runs_since` (ISO); Pet báo và dẫn tới trang kết quả."""
+    from app.domains.automation import service as automation_service
+
+    since: dt.datetime | None = None
+    if runs_since.strip():
+        try:
+            since = dt.datetime.fromisoformat(runs_since.strip().replace("Z", "+00:00"))
+            if since.tzinfo is None:
+                since = since.replace(tzinfo=dt.timezone.utc)
+        except ValueError:
+            since = None
+    return automation_service.finished_batches(session, p.id, since)
+
+
 @router.get("/sources/pet-pulse")
-def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(current_principal), session: Session = Depends(get_session)):
+def get_pet_pulse(since: str = "", runs_since: str = "", force: bool = False, p: Principal = Depends(current_principal), session: Session = Depends(get_session)):
     """Trả dữ liệu realtime cho Bé Pet & dấu chấm đỏ Left Menu: thông báo Haraworks, bug mới gán chưa check > 1 phút, số bug mới & báo cáo ngày."""
     from app.core.text import fold
     from app.domains.bugs.models import Bug, Project
@@ -1383,6 +1398,7 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
             },
             "last_sync": last_sync,
         },
+        "runs_done": _runs_done(session, p, runs_since),
         "daily_summary": {
             "todo_today": todo_today,
             "overdue": overdue,

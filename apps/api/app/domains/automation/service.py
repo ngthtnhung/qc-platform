@@ -74,6 +74,14 @@ def _submit(session: Session, cv: CodeVersion, task: AutomationTask, requester: 
     )
 
 
+def sync_steps_from_script(task: AutomationTask, script: str) -> None:
+    """Danh sách bước thao tác luôn khớp với code mới nhất: đổi code (thêm/bớt/đổi tên bước) thì bước thao tác đổi theo."""
+    derived = rules.steps_from_script(script)
+    if derived:
+        task.test_steps = derived
+        task.steps = [s["action"] for s in derived]
+
+
 def add_code_version(
     session: Session,
     *,
@@ -94,6 +102,7 @@ def add_code_version(
             if existing.status != "APPROVED":
                 existing.status, existing.approved_by, existing.approved_at = "APPROVED", requester.id, utcnow()
                 log_audit(session, requester, "CODE_VERSION_ACTIVATE", resource_type="automation_task", resource_id=str(task.id), after={"version": existing.version_no, "sha256": sha})
+            sync_steps_from_script(task, script)
             return existing
         raise Conflict("Code này đã có trong một phiên bản của tác vụ", code="DUPLICATE_CODE")
     n = (session.scalar(select(func.max(CodeVersion.version_no)).where(CodeVersion.task_id == task.id)) or 0) + 1
@@ -112,6 +121,7 @@ def add_code_version(
     )
     session.add(cv)
     session.flush()
+    sync_steps_from_script(task, script)
     if direct_approve:
         log_audit(session, requester, "CODE_VERSION_ACTIVATE_DIRECT", resource_type="automation_task", resource_id=str(task.id), after={"version": n, "sha256": sha, "origin": origin})
     else:
@@ -180,6 +190,36 @@ def submit_assistant_code(session: Session, *, task: AutomationTask, script: str
         approvals.decide_preauthorized(session, qc=for_user, request_id=req.id)
         return cv, True
     return cv, False
+
+
+def resolve_flow_task(session: Session, *, module_code: str, folder_id: uuid.UUID | None, flow_code: str = "", section: str = "",
+                      flow: str = "") -> AutomationTask | None:
+    """Tìm script dùng chung của luồng mà một test case thuộc về (để tự thêm vào đúng thư mục luồng khi tạo):
+    1) thư mục được chọn đã có script; 2) cùng module + cùng mã luồng; 3) cùng module + tên luồng/phân đoạn trùng tên script hoặc thư mục."""
+    from app.core.text import fold
+
+    mod = (module_code or "").strip().upper()
+    cands = [t for t in session.scalars(select(AutomationTask).where(AutomationTask.status == "active", AutomationTask.flow_task_id.is_(None),
+                                                                       AutomationTask.module_code == mod))
+             if session.scalar(select(CodeVersion.id).where(CodeVersion.task_id == t.id)) is not None]
+    if folder_id is not None:
+        in_folder = [t for t in cands if t.folder_id == folder_id]
+        if in_folder:
+            return in_folder[0]
+    fc = fold(flow_code or "")
+    if fc:
+        for t in cands:
+            if fold(t.flow_code or "") == fc:
+                return t
+    names = [fold(x) for x in (section, flow) if x and fold(x)]
+    for t in cands:
+        keys = {fold(t.name), fold(t.flow or ""), fold(t.section or "")}
+        folder = session.get(TestFolder, t.folder_id) if t.folder_id else None
+        if folder is not None:
+            keys.add(fold(folder.name))
+        if any(n and n in keys for n in names):
+            return t
+    return None
 
 
 def create_task(
@@ -279,6 +319,15 @@ def create_task(
     )
     session.add(task)
     session.flush()
+    if not (script or "").strip():
+        # test case không có script riêng: tự gắn vào script dùng chung của luồng (và thư mục của luồng) nếu tìm được
+        flow_task = resolve_flow_task(session, module_code=up_mod, folder_id=folder_id, flow_code=flow_code, section=resolved_section, flow=flow)
+        if flow_task is not None:
+            task.flow_task_id = flow_task.id
+            if task.folder_id is None:
+                task.folder_id = flow_task.folder_id
+            if not task.flow_code:
+                task.flow_code = flow_task.flow_code
     session.add_all(TaskParam(task_id=task.id, **p) for p in norm)
     cv: CodeVersion | None = None
     if (script or "").strip() and mode != "MANUAL":
@@ -307,7 +356,7 @@ def latest_approved(session: Session, task_id: uuid.UUID) -> CodeVersion | None:
 
 def task_params(session: Session, task_id: uuid.UUID) -> list[dict]:
     rows = session.scalars(select(TaskParam).where(TaskParam.task_id == task_id).order_by(TaskParam.key))
-    return [{"key": p.key, "label": p.label, "type": p.type, "value": p.value, "options": list(p.options or []), "auto": p.auto, "fallback": p.fallback} for p in rows]
+    return [{"key": p.key, "label": p.label, "type": p.type, "value": p.value, "options": list(p.options or []), "auto": p.auto, "fallback": p.fallback, "numbered": p.numbered} for p in rows]
 
 
 def update_param_values(session: Session, *, actor: Principal, task: AutomationTask, values: dict[str, str] | None = None, params_def: list[dict] | None = None) -> list[dict]:
@@ -366,18 +415,66 @@ def queue_runs(session: Session, *, actor: Principal, task: AutomationTask, acco
         raise AppError(_no_account_reason(task, pool, account_id), code="NO_ACCOUNT", status=422)
     policy.evaluate_action(session, actor=actor, action="AUTOMATE", env=chosen["env"], correlation_id=correlation_id)
 
-    params = rules.merge_params(task_params(session, task.id), override)
+    saved_params = task_params(session, task.id)
+    params = rules.merge_params(saved_params, override)
+    numbered_keys = {p["key"] for p in saved_params if p.get("numbered")}
     tmod = target_module.strip().upper()[:40] if target_module and target_module.strip() else None
     batch = secrets.token_hex(6) if count > 1 else ""
     out = []
-    for _ in range(count):
-        ex = Execution(task_id=task.id, code_version_id=cv.id, account_id=chosen["id"], params=params, target_module=tmod, batch_id=batch, requested_by=actor.id)
+    for i in range(1, count + 1):
+        # chạy nhiều lần: mỗi lần tự đánh số 1..N vào các ô nhập đánh dấu để phân biệt; chạy 1 lần giữ nguyên giá trị
+        run_params = rules.numbered_params(params, numbered_keys, i) if count > 1 else params
+        ex = Execution(task_id=task.id, code_version_id=cv.id, account_id=chosen["id"], params=run_params, target_module=tmod, batch_id=batch, requested_by=actor.id)
         session.add(ex)
         out.append(ex)
     session.flush()
     log_audit(session, actor, "AUTOMATION_RUN_QUEUED", resource_type="automation_task", resource_id=str(task.id),
               after={"executions": [str(e.id) for e in out], "code_sha256": cv.sha256, "account": str(chosen["id"]), "target_module": tmod}, correlation_id=correlation_id)
     return out
+
+
+TERMINAL = ("PASSED", "FAILED", "CANCELLED")
+
+
+def last_run_info(session: Session, task_id: uuid.UUID) -> dict | None:
+    """Lần chạy gần nhất của tác vụ (để Studio hiện lỗi khi FAIL; PASS thì Studio không hiện gì)."""
+    ex = session.scalar(select(Execution).where(Execution.task_id == task_id, Execution.status.in_(TERMINAL)).order_by(Execution.queued_at.desc()))
+    if ex is None:
+        return None
+    failed_step = ""
+    if ex.status == "FAILED":
+        st = session.scalar(select(ExecutionStep).where(ExecutionStep.execution_id == ex.id, ExecutionStep.status.in_(("FAIL", "FAILED")))
+                            .order_by(ExecutionStep.seq))
+        failed_step = st.name if st else ""
+    return {"id": str(ex.id), "status": ex.status, "error": ex.error or "", "failed_step": failed_step,
+            "batch_id": ex.batch_id, "finished_at": ex.finished_at.isoformat() if ex.finished_at else None}
+
+
+def finished_batches(session: Session, user_id: uuid.UUID | None, since: dt.datetime | None, limit: int = 20) -> list[dict]:
+    """Các lô chạy (hoặc lần chạy lẻ) của người dùng đã chạy xong HOÀN TOÀN, để Pet báo "đã chạy xong N lần script X"."""
+    if user_id is None:
+        return []
+    q = select(Execution).where(Execution.requested_by == user_id).order_by(Execution.queued_at.desc()).limit(400)
+    rows = list(session.scalars(q))
+    groups: dict[str, list[Execution]] = {}
+    for e in rows:
+        groups.setdefault(e.batch_id or f"single:{e.id}", []).append(e)
+    names = {t.id: t.name for t in session.scalars(select(AutomationTask).where(AutomationTask.id.in_({e.task_id for e in rows})))} if rows else {}
+    out = []
+    for key, items in groups.items():
+        if any(e.status not in TERMINAL for e in items):
+            continue
+        fin = max((_aware(e.finished_at) for e in items if e.finished_at), default=None)
+        if fin is None or (since is not None and fin <= since):
+            continue
+        items.sort(key=lambda e: e.queued_at)
+        passed = sum(1 for e in items if e.status == "PASSED")
+        failed = sum(1 for e in items if e.status == "FAILED")
+        pick = next((e for e in items if e.status == "FAILED"), items[0])
+        out.append({"key": key, "batch_id": items[0].batch_id, "task_id": str(items[0].task_id), "task_name": names.get(items[0].task_id, "Script"),
+                    "total": len(items), "passed": passed, "failed": failed, "finished_at": fin.isoformat(), "execution_id": str(pick.id)})
+    out.sort(key=lambda d: d["finished_at"], reverse=True)
+    return out[:limit]
 
 
 def _no_account_reason(task: AutomationTask, pool: list[dict], account_id: uuid.UUID | None) -> str:

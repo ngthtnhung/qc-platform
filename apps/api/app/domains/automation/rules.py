@@ -109,6 +109,7 @@ def normalize_params(items) -> tuple[list[dict], list[str]]:
             "auto": p.get("auto") is not False,
             "type": typ,
             "fallback": "random" if p.get("fallback") == "random" else "first",
+            "numbered": bool(p["numbered"]) if isinstance(p.get("numbered"), bool) else typ == "multiline",
         })
     if len(out) > MAX_PARAMS:
         errs.append(f"Tối đa {MAX_PARAMS} tham số")
@@ -136,6 +137,45 @@ def validate_start_url(url: str, staging_base_urls: list[str]) -> str | None:
     if roots and root_domain(u.hostname) not in roots:
         return f"start_url phải thuộc {', '.join(sorted(roots))}"
     return None
+
+
+STEP_CALL_RE = re.compile(r"""\bstep\(\s*(['"`])((?:\\.|(?!\1).)*)\1""")
+STEP_PREFIX_RE = re.compile(r"^\s*(?:Bước|Buoc)\s*\d+(?:\s*[-–]\s*\d+)?\s*[:.\-–]\s*", re.I)
+
+
+def steps_from_script(script: str) -> list[dict]:
+    """Rút các bước thao tác từ code: mỗi lời gọi `step('tên bước', ...)` là một bước; dòng chú thích ngay phía trên
+    ("// Dữ liệu: ... | Kỳ vọng: ...") cho dữ liệu và kỳ vọng. Dùng để danh sách bước luôn khớp với code."""
+    lines = script.splitlines()
+    out: list[dict] = []
+    comments: list[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped.startswith("//"):
+            comments.append(stripped[2:].strip())
+            continue
+        m = STEP_CALL_RE.search(ln)
+        if m:
+            raw_name = m.group(2).replace(chr(92) + m.group(1), m.group(1))
+            name = STEP_PREFIX_RE.sub("", raw_name).strip() or raw_name.strip()
+            data, expected = "", ""
+            for c in comments:
+                if "Kỳ vọng:" in c:
+                    before, _, after = c.partition("Kỳ vọng:")
+                    expected = after.strip()
+                    if "Dữ liệu:" in before:
+                        data = before.split("Dữ liệu:", 1)[1].strip(" |")
+                elif c.startswith("Dữ liệu:"):
+                    data = c[len("Dữ liệu:"):].strip(" |")
+            out.append({"step_no": len(out) + 1, "action": name[:300], "test_data": data[:300], "expected_result": expected[:300]})
+        if stripped:
+            comments = []
+    return out
+
+
+def numbered_params(params: dict[str, str], numbered_keys: set[str], index: int) -> dict[str, str]:
+    """Lần chạy thứ `index` (từ 1): nối số thứ tự vào các ô nhập đánh dấu `numbered` (bỏ qua ô trống)."""
+    return {k: (f"{v} {index}" if k in numbered_keys and str(v).strip() else v) for k, v in params.items()}
 
 
 def merge_params(base: list[dict], override: dict | None) -> dict[str, str]:

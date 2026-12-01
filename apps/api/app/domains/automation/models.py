@@ -37,6 +37,8 @@ class AutomationTask(Base):
     section: Mapped[str] = mapped_column(String(120), default="")
     folder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("test_folders.id", ondelete="SET NULL"), nullable=True, index=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    # Test case KHÔNG có script riêng: trỏ tới tác vụ (script) dùng chung của luồng. Tác vụ có script thì flow_task_id = NULL.
+    flow_task_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("automation_tasks.id", ondelete="SET NULL"), nullable=True, index=True)
     module_code: Mapped[str] = mapped_column(String(40), index=True)
     flow: Mapped[str] = mapped_column(String(80), default="")
     flow_code: Mapped[str] = mapped_column(String(60), default="")
@@ -74,6 +76,8 @@ class TaskParam(Base):
     options: Mapped[list] = mapped_column(JsonType, default=list)
     auto: Mapped[bool] = mapped_column(Boolean, default=True)
     fallback: Mapped[str] = mapped_column(String(10), default="first")
+    # Chạy nhiều lần: giá trị được nối thêm số thứ tự 1..N của từng lần để phân biệt (mặc định bật cho ô nhiều dòng)
+    numbered: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class CodeVersion(Base):

@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_session
@@ -44,6 +44,7 @@ class ParamIn(BaseModel):
     options: list[str] = []
     auto: bool = True
     fallback: Literal["first", "random"] = "first"
+    numbered: bool | None = None
 
 
 class CriterionIn(BaseModel):
@@ -206,6 +207,9 @@ def _task_out(session: Session, t: AutomationTask, requested_module: str = "") -
         "script_updated_at": script_updated_at,
         "params": service.task_params(session, t.id),
         "has_script": len(vs) > 0,
+        "flow_task_id": str(t.flow_task_id) if t.flow_task_id else None,
+        "case_count": session.scalar(select(func.count()).select_from(AutomationTask).where(AutomationTask.flow_task_id == t.id, AutomationTask.status == "active")) or 0,
+        "last_run": service.last_run_info(session, t.id),
         "runnable": (approved is not None) and (mode != "MANUAL"),
         "approved_version": approved.version_no if (approved and mode != "MANUAL") else None,
         "latest_version": vs[0].version_no if vs else None,
@@ -407,6 +411,8 @@ def add_version(task_id: uuid.UUID, body: CodeIn, p: Principal = Depends(require
 
 class TaskPatchIn(BaseModel):
     name: str | None = None
+    flow_task_id: uuid.UUID | None = None
+    clear_flow: bool = False
     module_code: str | None = None
     case_code: str | None = None
     case_type: str | None = None
@@ -457,6 +463,15 @@ def update_task(task_id: uuid.UUID, body: TaskPatchIn, p: Principal = Depends(re
         t.module_code = tf.module_code.strip().upper()[:40]
         if body.section is None:
             t.section = tf.name[:120]
+    if body.clear_flow:
+        t.flow_task_id = None
+    elif body.flow_task_id is not None:
+        ft = session.get(AutomationTask, body.flow_task_id)
+        if ft is None or ft.flow_task_id is not None:
+            raise NotFound("Không thấy script của luồng đích")
+        t.flow_task_id = ft.id
+        t.folder_id = ft.folder_id
+        t.module_code = ft.module_code
     if body.sort_order is not None:
         t.sort_order = body.sort_order
     if body.flow is not None:
@@ -789,6 +804,7 @@ def list_executions(
     task_id: uuid.UUID | None = None,
     module: str = "",
     status: str = "",
+    batch_id: str = "",
     limit: int = 50,
     _: Principal = Depends(current_principal),
     session: Session = Depends(get_session),
@@ -800,6 +816,8 @@ def list_executions(
         q = q.where(Execution.task_id == task_id)
     if status:
         q = q.where(Execution.status == status)
+    if batch_id:
+        q = q.where(Execution.batch_id == batch_id)
     rows = list(session.scalars(q.limit(min(max(limit, 1), 200) if not module else 400)))
     tids = {e.task_id for e in rows}
     aids = {e.account_id for e in rows}
