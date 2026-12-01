@@ -186,3 +186,36 @@ describe("checkServerUrl", () => {
     expect(checkServerUrl("ftp://api", true)).not.toBeNull();
   });
 });
+
+import { openStartUrl } from "../src/agent.js";
+
+describe("openStartUrl", () => {
+  const fakePage = (texts: string[]) => {
+    let i = 0;
+    const calls: string[] = [];
+    return {
+      calls,
+      goto: async (u: string) => { calls.push(u); i = Math.min(calls.length - 1, texts.length - 1); },
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+      evaluate: async () => texts[i].length > 80 as never,
+    };
+  };
+  it("tải lại khi trang trắng rồi dừng khi có nội dung", async () => {
+    const p = fakePage(["", "", "x".repeat(200)]);
+    const logs: string[] = [];
+    expect(await openStartUrl(p, "https://s/x", (m) => logs.push(m), 3, 0)).toBe(true);
+    expect(p.calls.length).toBe(3);
+    expect(logs.length).toBe(2);
+  });
+  it("trang tốt ngay thì chỉ mở một lần", async () => {
+    const p = fakePage(["x".repeat(200)]);
+    expect(await openStartUrl(p, "https://s/x", undefined, 3, 0)).toBe(true);
+    expect(p.calls.length).toBe(1);
+  });
+  it("hết lượt vẫn trắng thì trả về false", async () => {
+    const p = fakePage([""]);
+    expect(await openStartUrl(p, "https://s/x", undefined, 2, 0)).toBe(false);
+    expect(p.calls.length).toBe(2);
+  });
+});

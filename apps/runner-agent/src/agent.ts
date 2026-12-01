@@ -46,6 +46,28 @@ export type BrowserFactory = (
 
 const safe = (s: string) => s.replace(/[^\w.-]/g, "_");
 
+type PageLike = {
+  goto(url: string, o?: { waitUntil?: "domcontentloaded"; timeout?: number }): Promise<unknown>;
+  waitForLoadState(state: "networkidle", o?: { timeout?: number }): Promise<unknown>;
+  waitForTimeout(ms: number): Promise<unknown>;
+  evaluate<T>(fn: () => T): Promise<T>;
+};
+
+/** Mở trang đích và đợi tải xong hẳn. Trang Staging đôi khi trắng/sập ngay sau đăng nhập (JS lỗi + 403 do phiên chưa sẵn sàng):
+ *  nếu nội dung trống thì tải lại tối đa `tries` lần trước khi giao cho script. Trả về true nếu trang có nội dung. */
+export async function openStartUrl(page: PageLike, url: string, onLog?: (m: string) => void, tries = 3, settleMs = 1500): Promise<boolean> {
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await page.waitForLoadState("networkidle", { timeout: 20_000 }).catch(() => {});
+    await page.waitForTimeout(settleMs);
+    const healthy = await page.evaluate(() => (document.body?.innerText ?? "").trim().length > 80).catch(() => false);
+    if (healthy) return true;
+    onLog?.(`[điều hướng] Trang đích đang trắng hoặc lỗi (lần ${attempt}/${tries}), đợi rồi tải lại`);
+    await page.waitForTimeout(settleMs * attempt);
+  }
+  return false;
+}
+
 /** Mở cửa sổ Chromium mới, stream khung hình trực tiếp, quay video toàn bộ phiên và đăng nhập. Mật khẩu không ghi đĩa. */
 export const playwrightBrowser: BrowserFactory = async (job, cfg, password, onLog, onFrame) => {
   const { chromium } = await import("playwright-core");
@@ -203,7 +225,7 @@ export const playwrightBrowser: BrowserFactory = async (job, cfg, password, onLo
       }
       if (/^https?:\/\//.test(job.task.start_url)) {
         onLog?.(`[điều hướng] Mở trang đích ${job.task.start_url}`);
-        await page.goto(job.task.start_url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+        await openStartUrl(page, job.task.start_url, onLog);
       }
     } catch (e) {
       if (e instanceof BrowserStepError) throw e;
