@@ -1,8 +1,8 @@
 /**
  * Chuyển môi trường + tài khoản test (+ mật khẩu trong kho DPAPI) từ bản Node sang QC Platform mới.
  *
- *   node scripts/migrate-accounts.mjs --server http://localhost:3000            # CHẠY KHÔ: chỉ in kế hoạch, KHÔNG giải mã mật khẩu
- *   node scripts/migrate-accounts.mjs --server http://localhost:3000 --apply    # ghi thật (hỏi tài khoản + mật khẩu QC của platform mới)
+ *   node tools/legacy-migration/migrate-accounts.mjs --server http://localhost:3000            # CHẠY KHÔ: chỉ in kế hoạch, KHÔNG giải mã mật khẩu
+ *   node tools/legacy-migration/migrate-accounts.mjs --server http://localhost:3000 --apply    # ghi thật (hỏi tài khoản + mật khẩu QC của platform mới)
  *
  * - Phải chạy trên MÁY WINDOWS và đúng người dùng Windows đã tạo secrets/vault.key (khóa được bọc bằng DPAPI).
  * - Chỉ ĐỌC dữ liệu cũ; không sửa, không xóa. Mật khẩu chỉ nằm trong bộ nhớ, đi thẳng vào API chỉ-ghi của platform mới, không bao giờ in ra.
@@ -120,14 +120,14 @@ async function ask(q, hidden) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const argv = process.argv.slice(2);
   const arg = n => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : undefined);
   const server = (arg('--server') || '').replace(/\/+$/, '');
   if (!/^https:\/\//.test(server) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(server)) { console.error('Cần --server https://… (http chỉ cho localhost)'); process.exit(1); }
   const apply = argv.includes('--apply');
-  const { SecretVault } = await import('../packages/secret-vault/vault.js');
-  const { getRoutes } = await import('../packages/account-routes/routes.js');
+  const { SecretVault } = await import('./vault.js');
+  const { getRoutes } = await import('./routes.js');
   const db = JSON.parse(fs.readFileSync(path.join(root, 'database', 'qa_platform_data.json'), 'utf8'));
   const user = apply ? (process.env.QC_USER || await ask('Tài khoản QC của platform mới: ', false)) : '';
   const password = apply ? await ask('Mật khẩu: ', true) : '';

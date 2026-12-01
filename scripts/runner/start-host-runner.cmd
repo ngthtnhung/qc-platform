@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0apps\runner-agent"
+cd /d "%~dp0..\..\apps\runner-agent"
 if not exist dist\index.js (
   echo [QC Chrome Hien Thi] Dang bien dich runner-agent...
   call npm run build

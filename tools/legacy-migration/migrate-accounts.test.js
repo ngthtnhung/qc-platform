@@ -1,8 +1,8 @@
-/** Chạy: node --test tests/migrate-accounts.test.js  (dùng vault và API GIẢ; không đụng dữ liệu thật) */
+/** Chạy: node --test tools/legacy-migration/migrate-accounts.test.js  (dùng vault và API GIẢ; không đụng dữ liệu thật) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPlan, run } from '../scripts/migrate-accounts.mjs';
-import { getRoutes } from '../packages/account-routes/routes.js';
+import { buildPlan, run } from './migrate-accounts.mjs';
+import { getRoutes } from './routes.js';
 
 const DB = {
   environment_profiles: [
