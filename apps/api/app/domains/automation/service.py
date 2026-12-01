@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import utcnow
 from app.core.errors import AppError, AuthRequired, Conflict, NotFound, PolicyBlocked
-from app.core.principal import Principal, PrincipalType
+from app.core.principal import AI_PRINCIPAL, Principal, PrincipalType
 from app.core.security import sha256_hex
 from app.domains.automation import rules
 from app.domains.automation.models import (
@@ -33,7 +33,7 @@ from app.domains.automation.models import (
 )
 from app.domains.platform import approvals, policy
 from app.domains.platform.audit import log_audit
-from app.domains.platform.models import Account, ApprovalRequest, Environment
+from app.domains.platform.models import Account, ApprovalRequest, Environment, User
 from app.domains.platform.vault import reveal_secret
 
 LEASE_MINUTES = 5
@@ -163,6 +163,19 @@ def normalize_test_steps(test_steps: list[dict] | None, fallback_steps: list[str
         st["step_no"] = i
     flat_steps = [s["action"] for s in cleaned] if cleaned else [str(s).strip() for s in (fallback_steps or []) if str(s).strip()]
     return cleaned, flat_steps
+
+
+def submit_assistant_code(session: Session, *, task: AutomationTask, script: str, for_user: User, note: str = "") -> tuple[CodeVersion, bool]:
+    """Trợ lý cập nhật code THEO YÊU CẦU của một QC. Luôn tạo phiên bản origin=ai + yêu cầu duyệt (có audit).
+    Nếu QC đó đã chủ động bật công tắc `auto_approve_assistant_code` thì yêu cầu được ghi nhận là QC đó đã duyệt trước; ngược lại chờ QC bấm duyệt.
+    Trả về (phiên bản, đã_tự_duyệt)."""
+    cv = add_code_version(session, task=task, script=script, requester=AI_PRINCIPAL, origin="ai", note=note or f"Cập nhật theo yêu cầu của {for_user.username}")
+    req = session.scalar(select(ApprovalRequest).where(ApprovalRequest.subject_type == "automation_code_version",
+                                                       ApprovalRequest.subject_id == str(cv.id), ApprovalRequest.status == "PENDING"))
+    if for_user.auto_approve_assistant_code and for_user.is_active and req is not None:
+        approvals.decide_preauthorized(session, qc=for_user, request_id=req.id)
+        return cv, True
+    return cv, False
 
 
 def create_task(

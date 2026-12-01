@@ -25,6 +25,7 @@ class UserOut(ORM):
     role: str
     is_active: bool
     must_change_password: bool
+    auto_approve_assistant_code: bool = False
     last_login_at: dt.datetime | None
 
 

@@ -85,3 +85,10 @@ Bản Node vẫn tự duyệt tác vụ (`autoApprove`) cho tới khi trang Tác
 - Cho phép QC tự duyệt đề xuất do chính mình yêu cầu (theo quyết định "ngang quyền"). Nếu sau này cần nguyên tắc hai người (four-eyes) cho một số loại, thêm ở tầng chính sách theo loại subject, không đổi mô hình vai trò.
 - Chưa có hạn chót/hết hạn cho yêu cầu duyệt, chưa có thông báo cho QC khi có yêu cầu mới (Phase 3).
 - Quyền chỉ ở mức vai trò toàn cục; phạm vi theo module không có (không cần khi 4 QC ngang quyền).
+
+## Bổ sung: công tắc tự duyệt của QC (code do trợ lý cập nhật theo yêu cầu)
+
+- Mỗi QC có thể tự bật `auto_approve_assistant_code` ở trang "Tài khoản của tôi" (mặc định tắt; bật/tắt đều có audit `AUTO_APPROVE_TOGGLE`).
+- Khi bật, code do trợ lý (Claude Code) cập nhật cho tác vụ **theo yêu cầu của chính QC đó** (`python -m app.cli submit-code --for-user <qc>`) vẫn tạo phiên bản `origin=ai` kèm yêu cầu duyệt, rồi được ghi nhận là **QC đó đã duyệt trước** (`decided_by` = QC, audit `APPROVAL_APPROVED` có `preauthorized=true`). Công tắc của QC khác không có tác dụng.
+- Không áp dụng cho gợi ý AI tự phát sinh từ log/trang web (`ai/suggest-code`, `bug-analysis`...): các đường đó vẫn do QC bấm Duyệt.
+- Không đổi: chỉ chạy Staging, ghim sha256, Runner kiểm tra lại, mọi quyết định có audit. Tắt công tắc là quay về duyệt thủ công.

@@ -305,6 +305,7 @@ export type User = {
   role: "qc";
   is_active: boolean;
   must_change_password: boolean;
+  auto_approve_assistant_code?: boolean;
   last_login_at: string | null;
 };
 

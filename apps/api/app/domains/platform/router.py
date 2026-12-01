@@ -19,7 +19,7 @@ from app.core.deps import (
     enforce_csrf,
     require,
 )
-from app.core.errors import AuthRequired, Conflict, NotFound
+from app.core.errors import AppError, AuthRequired, Conflict, NotFound
 from app.core.principal import Perm, Principal
 from app.domains.platform import approvals as approval_service
 from app.domains.platform import auth as auth_service
@@ -113,6 +113,13 @@ def update_me(body: dict, principal: Principal = Depends(current_principal), ses
         user.employee_code = str(body["employee_code"] or "").strip()[:40]
     if "email" in body:
         user.email = str(body["email"] or "").strip()[:160]
+    if "auto_approve_assistant_code" in body:
+        if not isinstance(body["auto_approve_assistant_code"], bool):
+            raise AppError("auto_approve_assistant_code phải là true/false", code="VALIDATION_ERROR", status=422)
+        if body["auto_approve_assistant_code"] != user.auto_approve_assistant_code:
+            user.auto_approve_assistant_code = body["auto_approve_assistant_code"]
+            log_audit(session, principal, "AUTO_APPROVE_TOGGLE", resource_type="user", resource_id=str(user.id),
+                      after={"enabled": user.auto_approve_assistant_code})
     log_audit(session, principal, "PROFILE_UPDATE", resource_type="user", resource_id=str(user.id))
     return user
 

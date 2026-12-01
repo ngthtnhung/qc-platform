@@ -133,6 +133,33 @@ def cmd_dedupe_automation(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_submit_code(args: argparse.Namespace) -> int:
+    """Trợ lý nộp code mới cho một tác vụ THEO YÊU CẦU của một QC. Tự duyệt chỉ khi QC đó đã bật công tắc ở trang Tài khoản."""
+    import uuid as _uuid
+
+    from sqlalchemy import select
+
+    from app.domains.automation import service
+    from app.domains.automation.models import AutomationTask
+    from app.domains.platform.models import User
+
+    script = Path(args.file).read_text(encoding="utf-8")
+    with session_scope() as s:
+        user = s.scalar(select(User).where(User.username == args.for_user.lower()))
+        if user is None:
+            print("Không thấy người dùng", args.for_user)
+            return 2
+        task = s.get(AutomationTask, _uuid.UUID(args.task)) if len(args.task) > 8 else next(
+            (t for t in s.scalars(select(AutomationTask)) if str(t.id).startswith(args.task)), None)
+        if task is None:
+            print("Không thấy tác vụ", args.task)
+            return 2
+        cv, auto = service.submit_assistant_code(s, task=task, script=script, for_user=user, note=args.note)
+        s.commit()
+        print(f"Đã tạo phiên bản v{cv.version_no} cho “{task.name}”: " + ("ĐÃ DUYỆT (theo công tắc tự duyệt của " + user.username + ")" if auto else "CHỜ QC duyệt"))
+    return 0
+
+
 def cmd_import_functions(args: argparse.Namespace) -> int:
     from app.domains.sources import ingest
 
@@ -178,6 +205,12 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("dedupe-automation")
     d.add_argument("--apply", action="store_true")
     d.set_defaults(fn=cmd_dedupe_automation)
+    sc = sub.add_parser("submit-code")
+    sc.add_argument("--task", required=True, help="id đầy đủ hoặc 8 ký tự đầu")
+    sc.add_argument("--file", required=True)
+    sc.add_argument("--for-user", required=True, help="QC đã yêu cầu cập nhật")
+    sc.add_argument("--note", default="")
+    sc.set_defaults(fn=cmd_submit_code)
     f = sub.add_parser("import-functions")
     f.add_argument("--source", required=True)
     f.add_argument("--apply", action="store_true")

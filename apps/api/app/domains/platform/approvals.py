@@ -22,7 +22,7 @@ from app.core.db import utcnow
 from app.core.errors import AppError, Conflict, NotFound, PermissionDenied
 from app.core.principal import Perm, Principal, PrincipalType
 from app.domains.platform.audit import log_audit
-from app.domains.platform.models import AiSuggestion, ApprovalRequest
+from app.domains.platform.models import AiSuggestion, ApprovalRequest, User
 
 Hook = Callable[[Session, ApprovalRequest, bool], None]
 _HOOKS: dict[str, Hook] = {}
@@ -123,6 +123,31 @@ def decide(
               reason=note, after={"approval_id": str(req.id), "status": req.status, "payload_hash": req.payload_hash,
                                   "origin": req.origin, "requested_by_type": req.requested_by_type},
               correlation_id=correlation_id, ip=ip)
+    return req
+
+
+def decide_preauthorized(session: Session, *, qc: User, request_id: uuid.UUID, correlation_id: str = "") -> ApprovalRequest:
+    """Duyệt trước theo công tắc của QC: chỉ dùng cho code do trợ lý cập nhật THEO YÊU CẦU của chính QC này.
+
+    Quyết định vẫn là của một QC (decided_by = QC đó, có audit); điều kiện là QC đã chủ động bật công tắc và còn hoạt động.
+    Không dùng cho gợi ý AI tự phát sinh (từ log/trang web): các đường đó vẫn đi qua `decide` do QC bấm."""
+    if not (qc.is_active and qc.role == "qc" and qc.auto_approve_assistant_code):
+        raise PermissionDenied("QC này chưa bật tự duyệt cho code do trợ lý cập nhật")
+    req = session.get(ApprovalRequest, request_id)
+    if req is None:
+        raise NotFound("Không thấy yêu cầu duyệt")
+    if req.status != "PENDING":
+        raise Conflict(f"Yêu cầu đã ở trạng thái {req.status}, không thể quyết định lại")
+    actor = Principal(type=PrincipalType.USER, id=qc.id, role=qc.role, username=qc.username)
+    req.status, req.decided_by_id, req.decided_at = "APPROVED", qc.id, utcnow()
+    req.decision_note = "Tự duyệt theo công tắc QC đã bật: code do trợ lý cập nhật theo yêu cầu của chính QC này"
+    hook = _HOOKS.get(req.subject_type)
+    if hook:
+        hook(session, req, True)
+    session.flush()
+    log_audit(session, actor, "APPROVAL_APPROVED", resource_type=req.subject_type, resource_id=req.subject_id, reason=req.decision_note,
+              after={"approval_id": str(req.id), "status": req.status, "payload_hash": req.payload_hash, "origin": req.origin,
+                     "requested_by_type": req.requested_by_type, "preauthorized": True}, correlation_id=correlation_id)
     return req
 
 

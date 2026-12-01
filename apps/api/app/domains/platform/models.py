@@ -36,6 +36,8 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(16), default="qc")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=True)
+    # QC chủ động bật: code do trợ lý cập nhật THEO YÊU CẦU của chính QC này được ghi nhận là QC này đã duyệt trước (có audit)
+    auto_approve_assistant_code: Mapped[bool] = mapped_column(Boolean, default=False)
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
