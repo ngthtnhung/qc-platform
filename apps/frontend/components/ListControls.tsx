@@ -107,7 +107,7 @@ export function MultiSelect({
         title={value.length > 0 ? value.join(", ") : placeholder}
       >
         <span className="ms-label">{labelText}</span>
-        <span className="ms-caret" aria-hidden="true">▾</span>
+        <span className="ms-caret" aria-hidden="true" />
       </button>
       {open && (
         <div className="ms-menu" role="listbox" aria-multiselectable="true">
@@ -261,7 +261,7 @@ export function FilterToolbar({
         aria-label={placeholder}
       />
       <div className="bh-sort-wrap" title="Sắp xếp danh sách">
-        <span className="bh-icon-label" aria-hidden="true">⇅</span>
+        <span className="bh-icon-label">Sắp xếp</span>
         <select value={sort} onChange={(e) => onSort(e.target.value)} aria-label="Sắp xếp">
           {sortOptions.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>

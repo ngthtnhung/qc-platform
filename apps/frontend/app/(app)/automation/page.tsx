@@ -588,11 +588,11 @@ function AutomationContent() {
 
                 <div className="tm-source-foot">
                   <span>
-                    ⚙ {src.total_runs.toLocaleString("vi-VN")} lượt chạy ·{" "}
+                    {src.total_runs.toLocaleString("vi-VN")} lượt chạy ·{" "}
                     <b style={{ color: "#16a34a" }}>{src.passed_runs}</b> Đạt /{" "}
                     <b style={{ color: "#dc2626" }}>{src.failed_runs}</b> Lỗi · {passPct}%
                   </span>
-                  <span>🕒 {durationDisplay}</span>
+                  <span>{durationDisplay}</span>
                 </div>
               </div>
             );
@@ -726,7 +726,7 @@ function AutomationContent() {
                           )}
                           {ex.source?.title && (
                             <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
-                              {ex.source.kind === "bug" ? "🐞 Bug:" : "📋 Function:"}{" "}
+                              {ex.source.kind === "bug" ? "Bug:" : "Function:"}{" "}
                               {ex.source.external_id ? (
                                 <button
                                   type="button"
@@ -860,7 +860,7 @@ function AutomationContent() {
                               {t.case_code || "TC"}
                             </strong>
                             <span className="badge">{t.module_code}</span>
-                            <span className="badge ok">✓ Có Script</span>
+                            <span className="badge ok">Có Script</span>
                             {t.script_updated_at && (
                               <span className="muted" style={{ fontSize: 11 }}>
                                 Cập nhật {formatDateBadge(t.script_updated_at)}

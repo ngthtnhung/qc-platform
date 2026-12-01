@@ -532,7 +532,7 @@ export function ScriptEditor({
               style={{ fontSize: 11.5, padding: "2px 8px" }}
               onClick={() => setShowLiterals((s) => !s)}
             >
-              {showLiterals ? "▾ Ẩn" : "▸ Tách thêm"} chuỗi nhập liệu thành tham số · {literals.length}
+              {showLiterals ? "Ẩn" : "Tách thêm"} chuỗi nhập liệu thành tham số · {literals.length}
             </button>
             {showLiterals && (
               <div className="se-lit-list">

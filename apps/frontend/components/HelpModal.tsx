@@ -77,7 +77,7 @@ const HELP_TABS: HelpTab[] = [
       "3 danh sách chỉ hiển thị (đồng bộ trực tiếp từ Haraworks qua nút Đồng bộ trên cùng), giữ nguyên bố cục 7 cột và bảng màu theo Team/Dự án của bản cũ.",
     steps: [
       "Chỉ hiển thị Task cha ngoài danh sách: Toàn bộ task con được gom vào bên trong Drawer khi bạn bấm vào task cha, giúp danh sách gọn và không bị rối.",
-      "Tìm kiếm, Sắp xếp & Bộ lọc: Dùng ô tìm kiếm, chọn sắp xếp (⇅) hoặc bấm nút “Bộ lọc” để mở khung lọc 4 cột (Bug có 9 bộ lọc, Task Function 6 bộ lọc, Theo dõi Build 6 bộ lọc).",
+      "Tìm kiếm, Sắp xếp & Bộ lọc: Dùng ô tìm kiếm, chọn sắp xếp  hoặc bấm nút “Bộ lọc” để mở khung lọc 4 cột (Bug có 9 bộ lọc, Task Function 6 bộ lọc, Theo dõi Build 6 bộ lọc).",
       "Ngăn chi tiết (Drawer trượt bên phải): Bấm vào bất kỳ dòng nào để xem đầy đủ mô tả, ảnh/video/file đính kèm, danh sách Task con, lịch sử cập nhật và toàn bộ Bình luận/Reply từ Haraworks.",
       "Dò đợt Build: Trong Drawer của Bug và Task Function có nút “Kiểm tra đợt build” để dò xem task đã nằm trong đợt Build App Mobile hay Build Task Function nào chưa. Ngược lại, trong Drawer của Build sẽ hiển thị Task Function nguồn.",
     ],
@@ -101,8 +101,8 @@ const HELP_TABS: HelpTab[] = [
     summary:
       "Kết hợp mô hình TestRail (Bug/Function → AI Test Case → AI Commented Script gắn từng bước) và Testmo (Active Sources, biểu đồ Pass/Fail, liên kết nguồn lỗi).",
     steps: [
-      "Bước 1 — AI Tạo Test Case từ Bug / Task Function (/test-cases): Mở bất kỳ Bug hoặc Task Function nào và bấm “✨ AI Tạo Test Case” (hoặc chọn trực tiếp trong Kho Test Case). AI đối chiếu cả mô tả và BA/Wiki Rule để đề xuất danh sách Test Case có từng bước Hành động / Dữ liệu / Kết quả kỳ vọng.",
-      "Bước 2 — AI Sinh Script ánh xạ 1-1 từng bước Test: Mở 1 Test Case trong Studio và bấm “✨ AI Sinh Test Script” (có thể đính kèm Selector/Codegen mẫu dùng chung của Module). Code sinh ra có comment // Bước 1..N rõ ràng và tô màu vị trí các tham số ctx.val() để bạn thêm/xóa/sửa lựa chọn hoặc chat tinh chỉnh tiếp với AI.",
+      "Bước 1 — AI Tạo Test Case từ Bug / Task Function (/test-cases): Mở bất kỳ Bug hoặc Task Function nào và bấm “AI Tạo Test Case” (hoặc chọn trực tiếp trong Kho Test Case). AI đối chiếu cả mô tả và BA/Wiki Rule để đề xuất danh sách Test Case có từng bước Hành động / Dữ liệu / Kết quả kỳ vọng.",
+      "Bước 2 — AI Sinh Script ánh xạ 1-1 từng bước Test: Mở 1 Test Case trong Studio và bấm “AI Sinh Test Script” (có thể đính kèm Selector/Codegen mẫu dùng chung của Module). Code sinh ra có comment // Bước 1..N rõ ràng và tô màu vị trí các tham số ctx.val() để bạn thêm/xóa/sửa lựa chọn hoặc chat tinh chỉnh tiếp với AI.",
       "Bước 3 — Thực thi & Theo dõi Active Sources (/automation): Bảng ACTIVE SOURCES hiển thị 20 lượt chạy gần nhất (xanh/đỏ) của từng Module, tổng lượt chạy và thời gian MM:SS. Khi bấm Chạy kịch bản, bạn chọn bất kỳ tài khoản Staging nào muốn test mà không bị khóa cứng bởi vai trò.",
       "Runner (/runners): Tạo Host Runner lấy token rn_... và chạy node dist/index.js trên máy Windows để thực thi script Playwright trên Chrome thật.",
     ],
@@ -138,7 +138,7 @@ export function HelpModal({ onClose }: { onClose: () => void }) {
       <div className="modal-box" style={{ maxWidth: 920 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <strong style={{ fontSize: 15 }}>Hướng dẫn sử dụng từng menu — QC Platform</strong>
-          <button className="sm" onClick={onClose}>Đóng ✕</button>
+          <button className="sm" onClick={onClose}>Đóng</button>
         </div>
         <div className="modal-body">
           <div className="subtabs" style={{ marginBottom: 14 }}>

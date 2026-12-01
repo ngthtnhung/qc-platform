@@ -91,7 +91,7 @@ export function SourceViewerModal({
           <div className="row" style={{ gap: 6, flexShrink: 0 }}>
             {effectiveUrl && (
               <a className="btn sm primary" href={effectiveUrl} target="_blank" rel="noopener noreferrer">
-                Mở liên kết gốc ↗
+                Mở liên kết gốc
               </a>
             )}
             {effectiveFileId && (
@@ -99,7 +99,7 @@ export function SourceViewerModal({
                 Tải tệp gốc
               </a>
             )}
-            <button className="sm" onClick={onClose}>Đóng ✕</button>
+            <button className="sm" onClick={onClose}>Đóng</button>
           </div>
         </div>
 

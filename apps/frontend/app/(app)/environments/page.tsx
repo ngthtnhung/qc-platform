@@ -260,7 +260,7 @@ export default function EnvironmentsPage() {
             onClick={() => setKeepBrowserOpen((v) => !v)}
             title="Nếu đã bật start-host-runner.cmd trên Windows, giữ cửa sổ Chrome mở sau khi đăng nhập"
           >
-            {keepBrowserOpen ? "✓ Giữ Chrome mở trên Windows" : "Giữ Chrome mở sau khi đăng nhập"}
+            {keepBrowserOpen ? "Đang giữ Chrome mở" : "Giữ Chrome mở"}
           </button>
           <button type="button" className="primary" onClick={openAddEnv}>
             + Thêm môi trường
@@ -332,7 +332,7 @@ export default function EnvironmentsPage() {
                                 style={{ textDecoration: "none", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                                 title={r.url}
                               >
-                                {r.label || r.url} ↗
+                                {r.label || r.url}
                               </a>
                             ))}
                           </div>
@@ -374,7 +374,7 @@ export default function EnvironmentsPage() {
                               title={!a.has_secret ? "Cần nhập và lưu mật khẩu trước khi thực thi đăng nhập" : `Tự động đăng nhập vào ${chosenUrl}`}
                               onClick={() => void launchAccount(a, chosenUrl)}
                             >
-                              {launchingAccId === a.id ? "Đang gửi..." : "▶ Thực thi đăng nhập"}
+                              {launchingAccId === a.id ? "Đang gửi..." : "Đăng nhập"}
                             </button>
                           </div>
                         ) : (
@@ -414,7 +414,7 @@ export default function EnvironmentsPage() {
             <div className="modal-head">
               <strong>{editingEnvId ? "Sửa môi trường" : "Thêm môi trường"}</strong>
               <button type="button" onClick={() => setEnvModalOpen(false)} disabled={envSaving} aria-label="Đóng">
-                ✕
+                Đóng
               </button>
             </div>
             <form onSubmit={submitEnv} className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -480,7 +480,7 @@ export default function EnvironmentsPage() {
             <div className="modal-head">
               <strong>{editingAccId ? "Sửa tài khoản test" : "Thêm tài khoản test"}</strong>
               <button type="button" onClick={() => setAccModalOpen(false)} disabled={accSaving} aria-label="Đóng">
-                ✕
+                Đóng
               </button>
             </div>
             <form onSubmit={submitAcc} className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -557,9 +557,9 @@ export default function EnvironmentsPage() {
                         onClick={() => removeRouteRow(idx)}
                         aria-label="Xóa URL"
                         title="Xóa URL"
-                        style={{ padding: "4px 8px" }}
+                        className="sm"
                       >
-                        ✕
+                        Xóa
                       </button>
                     </div>
                   ))}

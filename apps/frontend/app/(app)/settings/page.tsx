@@ -412,8 +412,9 @@ function SettingsContent() {
                                 .then(() => loadAll())
                                 .catch(() => undefined);
                             }}
+                            aria-label="Xóa module"
                           >
-                            ✕
+                            Xóa
                           </button>
                         )}
                       </div>
@@ -578,14 +579,15 @@ function SettingsContent() {
                       <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                         {petCfg.reminderTimes.map((t) => (
                           <span key={t} className="badge ok" style={{ gap: 6, display: "inline-flex", alignItems: "center", fontSize: 13 }}>
-                            ⏰ {t}
+                            {t}
                             <button
                               type="button"
                               style={{ border: 0, background: "transparent", cursor: "pointer", padding: 0, fontWeight: 700 }}
                               onClick={() => applyPet({ reminderTimes: petCfg.reminderTimes.filter((x) => x !== t) })}
                               title="Xóa mốc giờ"
+                              aria-label="Xóa mốc giờ"
                             >
-                              ✕
+                              Xóa
                             </button>
                           </span>
                         ))}
@@ -630,7 +632,7 @@ function SettingsContent() {
               <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                 <div className="card-title" style={{ margin: 0 }}>Tích hợp ngoài (mã hóa AES-256-GCM trong Vault, chỉ ghi)</div>
                 <button type="button" className="sm" onClick={() => void checkAllIntegrations()}>
-                  🔄 Kiểm tra tất cả
+                  Kiểm tra tất cả
                 </button>
               </div>
               <div className="muted" style={{ marginBottom: 12 }}>

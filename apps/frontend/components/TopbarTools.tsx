@@ -312,7 +312,7 @@ export function ChillMusicWidget() {
         title={enabled ? `Đang bật nhạc chill (${nowTitle || currentTrack.label})` : "Nhạc chill đang tắt"}
         aria-label="Nhạc chill tập trung"
       >
-        <span aria-hidden="true">{enabled ? (isPlaying ? "🎵" : "🎧") : "🔇"}</span>
+        <span>{enabled ? (isPlaying ? "Đang phát" : "Nhạc") : "Nhạc"}</span>
         {enabled && isPlaying && (
           <span className="chill-eq" aria-hidden="true">
             <i /><i /><i />
@@ -323,9 +323,9 @@ export function ChillMusicWidget() {
       {open && (
         <div className="topbar-tool-popover" style={{ width: 295 }} role="region" aria-label="Trình phát nhạc chill">
           <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-            <strong style={{ fontSize: 13 }}>🎧 Nhạc Chill YouTube</strong>
+            <strong style={{ fontSize: 13 }}>Nhạc Chill YouTube</strong>
             <button type="button" className={`sm ${enabled ? "danger" : "primary"}`} onClick={togglePlay}>
-              {enabled ? "Tắt nhạc" : "▶ Bật nhạc"}
+              {enabled ? "Tắt nhạc" : "Bật nhạc"}
             </button>
           </div>
 
@@ -344,11 +344,11 @@ export function ChillMusicWidget() {
             </div>
             <div className="row" style={{ justifyContent: "space-between", marginTop: 6 }}>
               <div className="row" style={{ gap: 4 }}>
-                <button type="button" className="sm" onClick={() => selectTrack(trackIdx - 1)} title="Bài trước">⏮</button>
-                <button type="button" className="sm" onClick={() => selectTrack(trackIdx + 1)} title="Bài tiếp theo">⏭</button>
+                <button type="button" className="sm" onClick={() => selectTrack(trackIdx - 1)} title="Bài trước" aria-label="Bài trước">Trước</button>
+                <button type="button" className="sm" onClick={() => selectTrack(trackIdx + 1)} title="Bài tiếp theo" aria-label="Bài tiếp theo">Sau</button>
               </div>
               <a href={currentTrack.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11.5 }}>
-                Mở YouTube ↗
+                Mở YouTube
               </a>
             </div>
             {needsGesture && enabled && (
@@ -367,7 +367,7 @@ export function ChillMusicWidget() {
                 style={{ justifyContent: "space-between", width: "100%" }}
                 onClick={() => selectTrack(i)}
               >
-                <span>{trackIdx === i && isPlaying ? "▶ " : ""}{t.label}</span>
+                <span>{trackIdx === i && isPlaying ? "Đang phát: " : ""}{t.label}</span>
                 <span style={{ fontSize: 10.5, opacity: 0.78 }}>{t.id}</span>
               </button>
             ))}
@@ -573,11 +573,11 @@ export function ClockTimerWidget() {
   }, [cdRunning]);
 
   const hasActiveTimer = pomoRunning || cdRunning || alarmEnabled;
-  const pomoIcon = pomoPhase === "work" ? "🍅" : "☕";
+  const pomoIcon = pomoPhase === "work" ? "Làm" : "Nghỉ";
   const pillText = pomoRunning
     ? `${pomoIcon} ${fmtMmSs(pomoSec)}`
     : cdRunning
-      ? `⏳ ${fmtMmSs(cdSecLeft)}`
+      ? fmtMmSs(cdSecLeft)
       : nowStr;
 
   function setPomoPreset(ph: PomoPhase) {
@@ -604,13 +604,13 @@ export function ClockTimerWidget() {
         aria-label="Đồng hồ và hẹn giờ"
       >
         <span>{pillText}</span>
-        {alarmEnabled && !pomoRunning && !cdRunning && <span style={{ fontSize: 11 }}>⏰</span>}
+        {alarmEnabled && !pomoRunning && !cdRunning && <span style={{ fontSize: 11 }}>Hẹn</span>}
       </button>
 
       {alertBanner && (
         <div className="topbar-timer-toast" role="status">
           <span>{alertBanner}</span>
-          <button type="button" className="sm" onClick={() => setAlertBanner("")}>✕</button>
+          <button type="button" className="sm" onClick={() => setAlertBanner("")}>Đóng</button>
         </div>
       )}
 
@@ -643,10 +643,10 @@ export function ClockTimerWidget() {
               </div>
               <div className="row" style={{ justifyContent: "center", gap: 6 }}>
                 <button type="button" className="sm primary" onClick={() => setPomoRunning((r) => !r)}>
-                  {pomoRunning ? "Tạm dừng" : "▶ Bắt đầu"}
+                  {pomoRunning ? "Tạm dừng" : "Bắt đầu"}
                 </button>
                 <button type="button" className="sm" onClick={() => advancePomoPhase(false)} title="Chuyển ngay sang chặng kế tiếp">
-                  Chuyển chặng ⏭
+                  Chuyển chặng
                 </button>
                 <button
                   type="button"
@@ -706,7 +706,7 @@ export function ClockTimerWidget() {
               </div>
               <div className="row" style={{ justifyContent: "center", gap: 6 }}>
                 <button type="button" className="sm primary" onClick={() => setCdRunning((r) => !r)}>
-                  {cdRunning ? "Tạm dừng" : "▶ Bắt đầu"}
+                  {cdRunning ? "Tạm dừng" : "Bắt đầu"}
                 </button>
                 <button
                   type="button"
@@ -745,7 +745,7 @@ export function ClockTimerWidget() {
                   setAlarmEnabled((e) => !e);
                 }}
               >
-                {alarmEnabled ? `Hủy hẹn giờ (${alarmTime})` : "⏰ Bật hẹn giờ"}
+                {alarmEnabled ? `Hủy hẹn giờ (${alarmTime})` : "Bật hẹn giờ"}
               </button>
             </div>
           )}

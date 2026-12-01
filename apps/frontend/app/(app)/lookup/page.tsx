@@ -150,7 +150,7 @@ function CitationCard({ c, onOpenSource }: { c: Citation; onOpenSource: (c: Cita
         )}
         {c.url && (
           <a className="btn sm" href={c.url} target="_blank" rel="noopener noreferrer">
-            {isCompletedBug ? "Mở Bug trên Haraworks ↗" : "Mở link gốc ↗"}
+            {isCompletedBug ? "Mở Bug trên Haraworks" : "Mở link gốc"}
           </a>
         )}
         <button className="sm" onClick={() => void copy()}>{copied ? "Đã sao chép" : "Sao chép"}</button>
@@ -236,7 +236,7 @@ function AiAnalysis({ lookupId, description }: { lookupId: string; description: 
           <span>{err}</span>
           {needKey && (
             <Link className="btn sm primary" href="/settings?tab=integrations">
-              Cấu hình khóa AI →
+              Cấu hình khóa AI
             </Link>
           )}
         </div>
@@ -498,14 +498,14 @@ export default function LookupPage() {
             title="Ghi chú kết luận cho lần tra cứu hiện tại"
             style={{ position: "relative" }}
           >
-            📝 Ghi chú{note.trim() ? " •" : ""}
+            Ghi chú{note.trim() ? " (có)" : ""}
           </button>
           <button
             className="sm"
             onClick={() => setHistoryOpen(true)}
             title="Xem lịch sử tra cứu và ghi chú đã lưu"
           >
-            🕒 Lịch sử ({history.length})
+            Lịch sử ({history.length})
           </button>
         </div>
       </div>
@@ -595,7 +595,7 @@ export default function LookupPage() {
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{loadedBug.title}</span>
             </div>
             <div className="row" style={{ gap: 6 }}>
-              <a className="btn sm" href={loadedBug.url} target="_blank" rel="noopener noreferrer">Mở trên Haraworks ↗</a>
+              <a className="btn sm" href={loadedBug.url} target="_blank" rel="noopener noreferrer">Mở trên Haraworks</a>
               <button className="sm" onClick={() => setLoadedBug(null)}>Bỏ</button>
             </div>
           </div>
@@ -618,7 +618,7 @@ export default function LookupPage() {
                     </button>
                   ) : (
                     <button key={m.url} type="button" className="sm" onClick={() => setPreviewMedia(m)}>
-                      {m.kind === "video" ? "▶ " : "📎 "}
+                      {m.kind === "video" ? "Video " : "Tệp "}
                       {m.name || "Xem tệp"}
                     </button>
                   )
@@ -716,7 +716,7 @@ export default function LookupPage() {
               onClick={() => void suggestFlowWithAi()}
               style={{ borderColor: "#7c3aed66", color: "#6d28d9" }}
             >
-              {aiFlowBusy ? "AI đang phân tích…" : "✨ Phân tích bằng AI"}
+              {aiFlowBusy ? "AI đang phân tích…" : "Phân tích bằng AI"}
             </button>
           </div>
           <input
@@ -730,7 +730,7 @@ export default function LookupPage() {
               <span>{aiFlowErr}</span>
               {aiNeedKey && (
                 <Link className="btn sm primary" href="/settings?tab=integrations">
-                  Đi tới Cài đặt AI →
+                  Đi tới Cài đặt AI
                 </Link>
               )}
             </div>
@@ -783,7 +783,7 @@ export default function LookupPage() {
           <span className="grow" />
           {result?.lookup_id && (
             <button type="button" className="sm" onClick={() => setNoteOpen(true)}>
-              📝 Ghi chú cho lần tra cứu này
+              Ghi chú cho lần tra cứu này
             </button>
           )}
         </div>
@@ -812,7 +812,7 @@ export default function LookupPage() {
                     title={`${st.title} (trọng số ${k.weight})`}
                     style={{ background: st.bg, color: st.color, borderColor: st.border }}
                   >
-                    {k.type === "flow" ? "🎯 " : k.type === "url_root" ? "🌐 " : ""}
+                    {k.type === "flow" ? "Luồng " : k.type === "url_root" ? "URL " : ""}
                     {k.display}
                   </span>
                 );
@@ -845,7 +845,7 @@ export default function LookupPage() {
                 <div style={{ marginTop: 4, fontSize: 13 }}>{result.hint}</div>
               </div>
               <Link className="btn sm primary" href="/sources">
-                Quản lý nguồn rule →
+                Quản lý nguồn rule
               </Link>
             </div>
           )}
@@ -885,13 +885,13 @@ export default function LookupPage() {
         </>
       )}
 
-      {/* Popup Ghi chú (nhấn icon 📝 Ghi chú để mở & lưu) */}
+      {/* Popup Ghi chú (nhấn nút Ghi chú để mở & lưu) */}
       {noteOpen && (
         <div className="modal-backdrop" onClick={() => setNoteOpen(false)} role="dialog" aria-modal="true" aria-label="Ghi chú tra cứu">
           <div className="modal-box" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <strong>📝 Ghi chú &amp; Kết luận QC</strong>
-              <button type="button" onClick={() => setNoteOpen(false)}>✕</button>
+              <strong>Ghi chú &amp; Kết luận QC</strong>
+              <button type="button" className="sm" onClick={() => setNoteOpen(false)}>Đóng</button>
             </div>
             <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {!result?.lookup_id ? (
@@ -931,8 +931,8 @@ export default function LookupPage() {
         <div className="modal-backdrop" onClick={() => setHistoryOpen(false)} role="dialog" aria-modal="true" aria-label="Lịch sử tra cứu">
           <div className="modal-box" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <strong>🕒 Lịch sử tra cứu ({history.length})</strong>
-              <button type="button" onClick={() => setHistoryOpen(false)}>✕</button>
+              <strong>Lịch sử tra cứu ({history.length})</strong>
+              <button type="button" className="sm" onClick={() => setHistoryOpen(false)}>Đóng</button>
             </div>
             <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {history.length === 0 && <div className="muted">Chưa có lịch sử tra cứu nào.</div>}
@@ -983,7 +983,7 @@ export default function LookupPage() {
                         fontSize: 12.5,
                       }}
                     >
-                      <strong>📝 Ghi chú:</strong> {h.note}
+                      <strong>Ghi chú:</strong> {h.note}
                     </div>
                   )}
                 </div>
@@ -1012,7 +1012,7 @@ export default function LookupPage() {
             <div className="bh-lightbox-bar">
               <strong>{previewMedia.name || "Xem trước tệp đính kèm"}</strong>
               <div className="row">
-                <a className="btn sm" href={previewMedia.url} target="_blank" rel="noopener noreferrer">Mở link gốc ↗</a>
+                <a className="btn sm" href={previewMedia.url} target="_blank" rel="noopener noreferrer">Mở link gốc</a>
                 <button className="sm" onClick={() => setPreviewMedia(null)}>Đóng</button>
               </div>
             </div>

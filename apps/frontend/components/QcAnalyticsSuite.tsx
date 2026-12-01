@@ -178,7 +178,7 @@ function DataGapNotice({ title, missingEvents }: { title: string; missingEvents:
         lineHeight: 1.5,
       }}
     >
-      <div style={{ fontWeight: 700, color: "var(--warn)", marginBottom: 4 }}>⚠️ {title}</div>
+      <div style={{ fontWeight: 700, color: "var(--warn)", marginBottom: 4 }}>{title}</div>
       <div className="muted">
         Không suy luận số liệu giả từ <code>updated_at</code>. Event/dữ liệu cần bổ sung: <strong>{missingEvents}</strong>.
       </div>

@@ -765,7 +765,7 @@ export function QaPetWidget({
           }}
           title={activeDiag.lines.join("\n")}
         >
-          {activeDiag.kind === "integration_error" ? "🔑 Thiếu/hết hạn Token · Cài đặt" : "⚠️ Lỗi tải dữ liệu · Kiểm tra"}
+          {activeDiag.kind === "integration_error" ? "Thiếu/hết hạn Token · Cài đặt" : "Lỗi tải dữ liệu · Kiểm tra"}
         </Link>
       )}
       {cfg.visible && (
@@ -822,7 +822,7 @@ export function QaPetWidget({
               {/* Nhắc nhẹ nếu thiếu Token / API Key AI */}
               {bubble.missingKeys && bubble.missingKeys.length > 0 && bubble.kind === "report" && (
                 <div className="pet-missing-hint">
-                  🔑 Thiếu/lỗi: {bubble.missingKeys.map((k) => MISSING_LABELS[k] || k).join(", ")}.{" "}
+                  Thiếu/lỗi: {bubble.missingKeys.map((k) => MISSING_LABELS[k] || k).join(", ")}.{" "}
                   <Link href="/settings?tab=integrations" onClick={() => setBubble(null)}>
                     Cài đặt
                   </Link>

@@ -160,7 +160,7 @@ function DeadlinePill({
   if (overdue) {
     return (
       <span className="bh-due-overdue" title={`Trễ hạn: ${formatDateBadge(task.plan_end_at)}`}>
-        ⏰ Trễ hạn {formatDateBadge(task.plan_end_at)}
+        Trễ hạn {formatDateBadge(task.plan_end_at)}
       </span>
     );
   }
@@ -780,7 +780,7 @@ export function DashboardView({ mode }: { mode: "personal" | "team" }) {
                         const barText = isCompleted
                           ? (t.status === 5 ? (t.status_label || "Hoàn thành") : t.status_label || "Hoàn thành")
                           : dueToday
-                            ? `🔥 ${t.status_label}`
+                            ? `${t.status_label}`
                             : t.status_label;
                         return (
                           <div key={t.uid} className="gantt-task-row" onClick={() => setSelected(toDrawer(t))}>
@@ -800,7 +800,7 @@ export function DashboardView({ mode }: { mode: "personal" | "team" }) {
                                 </span>
                               )}
                               <span className="gantt-task-name">
-                                {overdue ? "⏰ " : dueToday ? "🔥 " : ""}{t.title}
+                                {overdue ? "Quá hạn · " : dueToday ? "Hôm nay · " : ""}{t.title}
                               </span>
                             </div>
                             <div className="gantt-track" style={{ width: gridW }}>
@@ -986,7 +986,7 @@ export function DashboardView({ mode }: { mode: "personal" | "team" }) {
           <div className="modal-box" style={{ maxWidth: 780, maxHeight: "85vh" }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <strong style={{ fontSize: 15 }}>{kpiModal.title}</strong>
-              <button className="sm" onClick={() => setKpiModal(null)}>✕</button>
+              <button className="sm" onClick={() => setKpiModal(null)}>Đóng</button>
             </div>
             <div className="modal-body">
               {kpiModal.items.length === 0 ? (
@@ -1042,7 +1042,7 @@ export function DashboardView({ mode }: { mode: "personal" | "team" }) {
                           )}
                           {t.missing_fields.length > 0 && (
                             <div style={{ color: "var(--bad)", fontSize: 12, fontWeight: 600, marginTop: 4 }}>
-                              ⚠️ Thiếu thông tin: {t.missing_fields.join(", ")}
+                              Thiếu thông tin: {t.missing_fields.join(", ")}
                             </div>
                           )}
                         </div>
@@ -1050,7 +1050,7 @@ export function DashboardView({ mode }: { mode: "personal" | "team" }) {
                           <DeadlinePill task={t} overdue={overdue} dueToday={dueToday} />
                           {t.url && (
                             <a className="btn sm" href={t.url} target="_blank" rel="noopener noreferrer">
-                              Mở task ↗
+                              Mở task
                             </a>
                           )}
                         </div>

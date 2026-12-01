@@ -244,14 +244,14 @@ function FigmaForm({ modules, onDone }: { modules: ModuleDef[]; onDone: () => vo
           <div className="row" style={{ gap: 8, flexWrap: "wrap", marginTop: 8 }}>
             {files.map((f, idx) => (
               <span key={`${f.name}-${idx}`} className="badge" style={{ gap: 6, display: "inline-flex", alignItems: "center" }}>
-                🖼 {f.name}
+                {f.name}
                 <button
                   type="button"
                   style={{ border: 0, background: "transparent", cursor: "pointer", padding: 0, fontWeight: 700 }}
                   onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
                   aria-label="Bỏ ảnh"
                 >
-                  ✕
+                  Xóa
                 </button>
               </span>
             ))}
@@ -482,7 +482,7 @@ export default function SourcesPage() {
                       <strong>{s.title}</strong>
                       {imgCount > 0 && (
                         <span className="badge" style={{ marginLeft: 6, fontSize: 11 }}>
-                          🖼 {imgCount} ảnh
+                          {imgCount} ảnh
                         </span>
                       )}
                       {s.url && (
@@ -534,7 +534,7 @@ export default function SourcesPage() {
           <div className="modal-box" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <strong>Sửa nguồn rule ({editing.kind_label})</strong>
-              <button className="sm" onClick={() => setEditing(null)} disabled={editSaving}>✕</button>
+              <button className="sm" onClick={() => setEditing(null)} disabled={editSaving}>Đóng</button>
             </div>
             <form className="modal-body" onSubmit={saveEdit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="grid-2">
@@ -615,7 +615,7 @@ export default function SourcesPage() {
                                 setEditRemovedImgIds((prev) => [...prev, im.file_id]);
                               }}
                             >
-                              ✕
+                              Xóa
                             </button>
                           </div>
                         ))}
@@ -642,13 +642,13 @@ export default function SourcesPage() {
                       <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 6 }}>
                         {editNewImgs.map((f, idx) => (
                           <span key={`${f.name}-${idx}`} className="badge">
-                            + 🖼 {f.name}{" "}
+                            + {f.name}{" "}
                             <button
                               type="button"
                               style={{ border: 0, background: "transparent", cursor: "pointer", padding: 0, fontWeight: 700 }}
                               onClick={() => setEditNewImgs((prev) => prev.filter((_, i) => i !== idx))}
                             >
-                              ✕
+                              Xóa
                             </button>
                           </span>
                         ))}

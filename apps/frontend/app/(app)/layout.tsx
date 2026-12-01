@@ -235,7 +235,7 @@ function Shell({ children }: { children: ReactNode }) {
             </span>
           )}
           <button className="sm" onClick={() => void syncAll()} disabled={syncing} title="Đồng bộ tất cả dữ liệu Bug, Task Function và Build từ Haraworks">
-            {syncing ? "Đang đồng bộ…" : "⟳ Đồng bộ"}
+            {syncing ? "Đang đồng bộ…" : "Đồng bộ"}
           </button>
           <button
             type="button"

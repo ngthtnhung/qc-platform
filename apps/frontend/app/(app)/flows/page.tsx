@@ -49,7 +49,7 @@ export default function FlowsPage() {
       <div className="notice" style={{ marginBottom: 12 }}>
         <strong>Quy trình mới đơn giản hơn:</strong> Bạn có thể dán trực tiếp code từ <code>playwright codegen</code>, tách luồng theo nghiệp vụ, chỉnh sửa code tô màu tham số và chạy thử ngay tại{" "}
         <Link href="/automation" className="btn sm primary" style={{ marginLeft: 6 }}>
-          Mở Tác vụ tự động →
+          Mở Tác vụ tự động
         </Link>
       </div>
       <p className="muted">

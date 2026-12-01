@@ -544,7 +544,7 @@ function MediaList({ items, onPreview }: { items: MediaItem[]; onPreview: (m: Me
                     Phóng to
                   </button>
                   <a className="btn sm" href={src} target="_blank" rel="noopener noreferrer">
-                    Mở tab mới ↗
+                    Mở tab mới
                   </a>
                 </div>
               </div>
@@ -559,7 +559,7 @@ function MediaList({ items, onPreview }: { items: MediaItem[]; onPreview: (m: Me
                 <strong style={{ fontSize: 12 }}>PDF: {m.name || "Tài liệu PDF"}</strong>
                 <div className="row" style={{ gap: 6 }}>
                   <button type="button" className="sm primary" onClick={() => onPreview(m)}>Xem toàn màn hình</button>
-                  <a className="btn sm" href={src} target="_blank" rel="noopener noreferrer">Mở tab mới ↗</a>
+                  <a className="btn sm" href={src} target="_blank" rel="noopener noreferrer">Mở tab mới</a>
                 </div>
               </div>
               <iframe src={src} title={m.name || "PDF preview"} style={{ width: "100%", height: 260, border: "1px solid var(--line)", borderRadius: 6, background: "#fff" }} />
@@ -576,17 +576,17 @@ function MediaList({ items, onPreview }: { items: MediaItem[]; onPreview: (m: Me
               rel="noopener noreferrer"
               title={`Mở ${m.name || "tệp đính kèm"} trong tab mới`}
             >
-              📄 {m.name || "Tệp đính kèm"} ↗
+              {m.name || "Tệp đính kèm"}
             </a>
           );
         }
         return (
           <div key={m.url} className="row" style={{ gap: 4 }}>
             <button type="button" className="sm" onClick={() => onPreview(m)} title="Xem trước tệp đính kèm">
-              📄 Xem trước: {m.name || "Tệp đính kèm"}
+              Xem trước: {m.name || "Tệp đính kèm"}
             </button>
             <a className="btn sm" href={src} target="_blank" rel="noopener noreferrer" title="Mở tab mới">
-              ↗
+              Mở
             </a>
           </div>
         );
@@ -783,7 +783,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
               </span>
             )}
           </div>
-          <button className="sm" onClick={onClose}>Đóng ✕</button>
+          <button className="sm" onClick={onClose}>Đóng</button>
         </div>
 
         <div className="bh-drawer-body">
@@ -833,7 +833,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
                 <b>
                   {task.sourceFunction ? (
                     <a href={task.sourceFunction.url} target="_blank" rel="noopener noreferrer">
-                      {task.sourceFunction.title} ↗
+                      {task.sourceFunction.title}
                     </a>
                   ) : (
                     <span className="muted">-</span>
@@ -884,7 +884,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
             <div className="bh-meta-box">
               {missingMetaLabels.length > 0 && (
                 <div className="bh-missing-alert" role="status">
-                  <strong>⚠️ Lưu ý: Thiếu thông tin cần điền</strong>
+                  <strong>Lưu ý: Thiếu thông tin cần điền</strong>
                   <span>Vui lòng cập nhật trên Haraworks: {missingMetaLabels.join(", ")}</span>
                 </div>
               )}
@@ -902,7 +902,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
           <div className="bh-drawer-actions">
             {openHwUrl && (
               <a className="btn sm primary" href={openHwUrl} target="_blank" rel="noopener noreferrer">
-                Mở trên Haraworks ↗
+                Mở trên Haraworks
               </a>
             )}
             {(task.kind === "bug" || task.kind === "function") && (
@@ -927,7 +927,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
                   router.push(`/test-cases?ai_from=${encodeURIComponent(task.kind)}&source_id=${encodeURIComponent(task.externalId || "")}`);
                 }}
               >
-                ✨ AI Tạo Test Case
+                Tạo Test Case bằng AI
               </button>
             )}
             {task.kind === "bug" && task.externalId && (
@@ -959,7 +959,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
                       {buildCheck.appBuilds.map((b) => (
                         <div key={b.id} className="build-check-item">
                           <div>
-                            <a href={b.url} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 600 }}>{b.title} ↗</a>
+                            <a href={b.url} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 600 }}>{b.title}</a>
                             <div className="muted">{[b.status_label, formatDateBadge(b.date), b.assignee].filter(Boolean).join(" · ")}</div>
                           </div>
                         </div>
@@ -972,7 +972,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
                       {buildCheck.functionBuilds.map((b) => (
                         <div key={b.id} className="build-check-item">
                           <div>
-                            <a href={b.url} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 600 }}>{b.title} ↗</a>
+                            <a href={b.url} target="_blank" rel="noopener noreferrer" style={{ fontWeight: 600 }}>{b.title}</a>
                             <div className="muted">{[b.status_label, formatDateBadge(b.date), b.assignee].filter(Boolean).join(" · ")}</div>
                           </div>
                         </div>
@@ -1033,7 +1033,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
                     <ul className="bh-logs">
                       {detail.childs.map((ch) => (
                         <li key={ch.id}>
-                          <a href={ch.url} target="_blank" rel="noopener noreferrer">{ch.name} ↗</a>
+                          <a href={ch.url} target="_blank" rel="noopener noreferrer">{ch.name}</a>
                           <div className="muted">{[ch.status_label, ch.assignee].filter(Boolean).join(" · ")}</div>
                         </li>
                       ))}
@@ -1107,17 +1107,17 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
                 {canStepPreview && (
                   <>
                     <button type="button" className="sm" onClick={() => stepPreview(-1)} title="File trước (←)">
-                      ← Trước
+                      Trước
                     </button>
                     <button type="button" className="sm" onClick={() => stepPreview(1)} title="File tiếp theo (→)">
-                      Tiếp →
+                      Tiếp
                     </button>
                   </>
                 )}
                 <a className="btn sm" href={mediaSrcUrl(previewItem.url)} target="_blank" rel="noopener noreferrer">
-                  Tải / Mở tab mới ↗
+                  Tải / Mở tab mới
                 </a>
-                <button className="sm" onClick={() => setPreviewItem(null)}>Đóng ✕</button>
+                <button className="sm" onClick={() => setPreviewItem(null)}>Đóng</button>
               </div>
             </div>
             <div className="modal-body bh-preview-stage">
@@ -1158,7 +1158,7 @@ export function TaskDrawer({ task, onClose }: { task: DrawerTask; onClose: () =>
                   <div style={{ fontWeight: 700, marginBottom: 6 }}>{previewItem.name || "Tệp đính kèm"}</div>
                   <div className="muted" style={{ marginBottom: 14 }}>Tệp này được lưu trên CDN Haraworks — nhấn nút bên dưới để xem trực tiếp trên tab mới.</div>
                   <a className="btn primary" href={mediaSrcUrl(previewItem.url)} target="_blank" rel="noopener noreferrer">
-                    Mở tệp trên tab mới ↗
+                    Mở tệp trên tab mới
                   </a>
                 </div>
               ) : (
