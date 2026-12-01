@@ -1,4 +1,5 @@
 import json
+import re
 import unicodedata
 
 import httpx
@@ -136,7 +137,7 @@ def test_upload_docx_creates_versioned_passages_and_duplicate_is_noop(qc, sessio
     r = upload(qc, "ba_doc", "FS Yêu cầu bảo trì", "fs.docx", BA_DOC)
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["passages"] >= 7 and body["version"] == "v1" and not body["duplicate"]
+    assert body["passages"] >= 7 and re.fullmatch(r"\d{2}/\d{2}/\d{4}", body["version"]) and not body["duplicate"]  # nhãn mặc định = ngày nạp (giờ VN)
     again = upload(qc, "ba_doc", "FS Yêu cầu bảo trì", "fs.docx", BA_DOC).json()
     assert again["duplicate"] is True and again["version_id"] == body["version_id"]
     changed = make_docx(p("Yêu cầu bảo trì", "Heading1"), p("Độ ưu tiên mặc định của phiếu mới tạo là Cao theo bản sửa đổi."))
@@ -220,7 +221,7 @@ def test_old_versions_only_with_flag_and_context_is_exact(qc):
     q = "độ ưu tiên mặc định của phiếu mới tạo"
     assert qc.post("/api/v1/lookups", json={"description": q, "save": False}).json()["groups"] == {}
     old = qc.post("/api/v1/lookups", json={"description": q, "include_old_versions": True, "save": False}).json()["groups"]["ba_doc"][0]
-    assert old["source_version"] == "v1" and old["is_current"] is False
+    assert re.fullmatch(r"\d{2}/\d{2}/\d{4}", old["source_version"]) and old["is_current"] is False
     ctx = qc.get(f"/api/v1/sources/passages/{old['passage_id']}/context?radius=1").json()["items"]
     assert [i["is_target"] for i in ctx].count(True) == 1 and any("Danh sách xử lý phiếu" in i["text"] for i in ctx)
 
