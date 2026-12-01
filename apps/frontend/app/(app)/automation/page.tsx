@@ -1,280 +1,40 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   api,
   apiForm,
   ApiError,
   type Account,
-  type AutomationMode,
+  type ActiveSourceCard,
+  type AutomationOverview,
   type AutoTask,
   type Environment,
   type Execution,
-  type ExecutionDetail,
-  type ExpectedCriterion,
   type TaskParam,
 } from "@/lib/api";
-import { formatDateBadge, getModuleColor, type ModuleDef } from "@/lib/ui-prefs";
-import { ScriptEditor } from "@/components/ScriptEditor";
+import { LiveRunModal } from "@/components/LiveRunModal";
+import { TaskDrawer, type DrawerTask } from "@/components/TaskDrawer";
+import { formatDateBadge, getModuleColor } from "@/lib/ui-prefs";
 
-const VSTATUS: Record<string, { label: string; cls: string }> = {
-  PENDING: { label: "Chờ kích hoạt", cls: "warn" },
-  APPROVED: { label: "Đang dùng", cls: "ok" },
-  REJECTED: { label: "Đã bỏ", cls: "bad" },
-  RETIRED: { label: "Cũ", cls: "" },
-};
-const ESTATUS: Record<string, string> = {
-  QUEUED: "Đang chờ",
-  CLAIMED: "Runner đã nhận",
-  RUNNING: "Đang chạy",
-  PASSED: "Đạt",
-  FAILED: "Lỗi",
-  CANCELLED: "Đã hủy",
-};
-const MODE_META: Record<AutomationMode, { label: string; cls: string; icon: string }> = {
-  AUTO: { label: "Tự động", cls: "ok", icon: "🟢" },
-  SEMI_AUTO: { label: "Bán tự động", cls: "warn", icon: "🟡" },
-  MANUAL: { label: "Thủ công", cls: "", icon: "⚪" },
+const ESTATUS: Record<string, { label: string; cls: string }> = {
+  QUEUED: { label: "Đang chờ", cls: "warn" },
+  CLAIMED: { label: "Runner nhận", cls: "warn" },
+  RUNNING: { label: "Đang chạy", cls: "ai" },
+  PASSED: { label: "Đạt", cls: "ok" },
+  FAILED: { label: "Lỗi", cls: "bad" },
+  CANCELLED: { label: "Đã hủy", cls: "" },
 };
 
 const DV5S_TARGETS = ["MAINT", "SCM", "IOT"];
 
-type CodegenDraft = {
-  selected: boolean;
-  name: string;
-  module_code: string;
-  flow: string;
-  flow_code: string;
-  automation_mode: AutomationMode;
-  start_url: string;
-  required_roles: string[];
-  writes: boolean;
-  preconditions: string[];
-  data_policy: { test_prefix?: string; cleanup_strategy?: string };
-  expected_criteria: ExpectedCriterion[];
-  manual_checklist: string[];
-  steps: string[];
-  params: TaskParam[];
-  script: string;
-  warnings: string[];
-};
-
-type NormalizeResponse = {
-  used_ai: boolean;
-  provider: string;
-  fallback_reason: string;
-  cleaning_summary: {
-    raw_lines: number;
-    cleaned_lines: number;
-    detected_org: string;
-    detected_domain: string;
-    start_url: string;
-    context_notes: string;
-    fragile_selectors: string[];
-    stripped_login: boolean;
-  };
-  drafts: Omit<CodegenDraft, "selected">[];
-};
-
-function ParamBuilder({
-  params,
-  onChange,
-}: {
-  params: TaskParam[];
-  onChange: (next: TaskParam[]) => void;
-}) {
-  function addRow() {
-    let idx = params.length + 1;
-    while (params.some((p) => p.key === `param_${idx}`)) idx++;
-    onChange([
-      ...params,
-      { key: `param_${idx}`, label: `Tham số ${idx}`, type: "text", value: "", options: [], auto: true, fallback: "first" },
-    ]);
-  }
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-        <strong style={{ fontSize: 12.5 }}>3. Tham số đầu vào biến thiên ({params.length})</strong>
-        <button type="button" className="sm" onClick={addRow}>+ Thêm tham số</button>
-      </div>
-      {params.map((p, i) => (
-        <div key={i} className="row" style={{ gap: 6, flexWrap: "wrap", padding: "6px 8px", border: "1px solid var(--line)", borderRadius: 8 }}>
-          <input
-            value={p.key}
-            onChange={(e) => onChange(params.map((x, j) => (j === i ? { ...x, key: e.target.value } : x)))}
-            placeholder="Key (vd: ten_phieu)"
-            style={{ width: 130, fontSize: 12 }}
-          />
-          <input
-            value={p.label}
-            onChange={(e) => onChange(params.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
-            placeholder="Nhãn hiển thị"
-            style={{ width: 140, fontSize: 12 }}
-          />
-          <select
-            value={p.type}
-            onChange={(e) => onChange(params.map((x, j) => (j === i ? { ...x, type: e.target.value } : x)))}
-            style={{ width: 110, fontSize: 12 }}
-          >
-            <option value="text">Text</option>
-            <option value="multiline">Nhiều dòng</option>
-            <option value="list">Danh sách</option>
-            <option value="number">Số</option>
-            <option value="date">Ngày</option>
-            <option value="select">Lựa chọn</option>
-            <option value="file">Tệp</option>
-          </select>
-          <input
-            className="grow"
-            value={p.value}
-            onChange={(e) => onChange(params.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-            placeholder="Giá trị mặc định"
-            style={{ minWidth: 140, fontSize: 12 }}
-          />
-          {p.type === "select" && (
-            <input
-              value={(p.options || []).join(", ")}
-              onChange={(e) =>
-                onChange(
-                  params.map((x, j) =>
-                    j === i ? { ...x, options: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) } : x,
-                  ),
-                )
-              }
-              placeholder="Các lựa chọn (cách dấu phẩy)"
-              style={{ width: 180, fontSize: 12 }}
-            />
-          )}
-          <button type="button" className="sm danger" onClick={() => onChange(params.filter((_, j) => j !== i))} title="Xóa tham số">
-            ✕
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function AiCode({ t, onDone }: { t: AutoTask; onDone: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [instruction, setInstruction] = useState("");
-  const [fails, setFails] = useState<Execution[]>([]);
-  const [execId, setExecId] = useState("");
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function openPanel() {
-    const rows = await api<Execution[]>(`/automation/executions?task_id=${t.id}&status=FAILED&limit=10`).catch(() => []);
-    setFails(rows);
-    if (rows[0]) setExecId(rows[0].id);
-    setOpen(true);
-  }
-
-  async function run() {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const r = await api<{ version_no: number }>(`/ai/tasks/${t.id}/suggest-code`, {
-        method: "POST",
-        body: { instruction, execution_id: execId || null },
-      });
-      setMsg({ ok: true, text: `AI đã tạo phiên bản v${r.version_no}. Bạn có thể xem lại code được tô màu và bấm Kích hoạt v${r.version_no} ngay bên trên.` });
-      setOpen(false);
-      onDone();
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không gọi được AI" });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div style={{ marginTop: 8 }}>
-      {!open && <button type="button" className="sm" onClick={() => void openPanel()}>✨ AI đề xuất sửa/viết code</button>}
-      {open && (
-        <div className="card" style={{ marginTop: 6 }}>
-          <label htmlFor={`${t.id}-ai`}>Chỉ dẫn cho AI (để trống = tự sửa theo lần chạy lỗi đã chọn)</label>
-          <textarea id={`${t.id}-ai`} rows={2} value={instruction} onChange={(e) => setInstruction(e.target.value)} />
-          <label htmlFor={`${t.id}-ex`}>Lần chạy lỗi làm bằng chứng (log, lỗi, DOM)</label>
-          <select id={`${t.id}-ex`} value={execId} onChange={(e) => setExecId(e.target.value)}>
-            <option value="">Không chọn</option>
-            {fails.map((f) => (
-              <option key={f.id} value={f.id}>
-                {new Date(f.queued_at).toLocaleString("vi-VN")} — {f.error.slice(0, 70)}
-              </option>
-            ))}
-          </select>
-          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            Mật khẩu không bao giờ được gửi cho AI. Sau khi AI sinh xong, bạn vẫn chỉnh sửa được code ngay tại khung bên trên.
-          </div>
-          <div className="row" style={{ marginTop: 6 }}>
-            <button type="button" className="primary sm" disabled={busy} onClick={() => void run()}>
-              {busy ? "Đang gọi AI…" : "Gửi AI"}
-            </button>
-            <button type="button" className="sm" onClick={() => setOpen(false)}>Hủy</button>
-          </div>
-        </div>
-      )}
-      {msg && <div role={msg.ok ? "status" : "alert"} className={msg.ok ? "muted" : "err"} style={{ marginTop: 4 }}>{msg.text}</div>}
-    </div>
-  );
-}
-
-type Schedule = {
-  id: string;
-  task_id: string;
-  interval_minutes: number;
-  run_count: number;
-  enabled: boolean;
-  target_module?: string | null;
-  next_run_at: string;
-  last_run_at: string | null;
-  last_status: string;
-};
-
-function Schedules({ t, schedules, targetModule, onChange }: { t: AutoTask; schedules: Schedule[]; targetModule: string; onChange: () => void }) {
-  const [every, setEvery] = useState(60);
-  const [msg, setMsg] = useState("");
-  const mine = schedules.filter((s) => s.task_id === t.id);
-
-  async function create() {
-    setMsg("");
-    try {
-      await api("/automation/schedules", {
-        method: "POST",
-        body: { task_id: t.id, interval_minutes: every, ...(targetModule ? { target_module: targetModule } : {}) },
-      });
-      onChange();
-    } catch (e) {
-      setMsg(e instanceof ApiError ? e.message : "Không đặt được lịch");
-    }
-  }
-
-  return (
-    <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
-      <strong style={{ fontSize: 12.5 }}>Lịch chạy định kỳ</strong>
-      {mine.map((s) => (
-        <div className="row" key={s.id} style={{ marginTop: 4 }}>
-          <span className="grow" style={{ fontSize: 12.5 }}>
-            mỗi {s.interval_minutes} phút · {s.target_module ? `Module ${s.target_module} · ` : ""}lần tới {new Date(s.next_run_at).toLocaleString("vi-VN")}
-            {s.last_status ? ` · ${s.last_status}` : ""}
-          </span>
-          <span className={`badge ${s.enabled ? "ok" : "warn"}`}>{s.enabled ? "Đang bật" : "Đã tắt"}</span>
-          <button type="button" className="sm" onClick={() => void api(`/automation/schedules/${s.id}`, { method: "PUT", body: { enabled: !s.enabled } }).then(onChange)}>
-            {s.enabled ? "Tắt" : "Bật"}
-          </button>
-          <button type="button" className="sm danger" onClick={() => void api(`/automation/schedules/${s.id}`, { method: "DELETE" }).then(onChange)}>
-            Xóa
-          </button>
-        </div>
-      ))}
-      <div className="row" style={{ marginTop: 6 }}>
-        <label htmlFor={`${t.id}-iv`} style={{ margin: 0, fontSize: 12 }}>Chạy mỗi (phút, ≥ 5)</label>
-        <input id={`${t.id}-iv`} type="number" min={5} value={every} onChange={(e) => setEvery(Number(e.target.value))} style={{ width: 90 }} />
-        <button type="button" className="sm" disabled={!t.runnable} onClick={() => void create()}>Đặt lịch</button>
-      </div>
-      {msg && <div className="err" role="alert">{msg}</div>}
-    </div>
-  );
+function fmtMmSs(ms?: number | null): string {
+  if (!ms || ms <= 0) return "00:00";
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function FileParam({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
@@ -288,1112 +48,969 @@ function FileParam({ value, onChange, label }: { value: string; onChange: (v: st
       const r = await apiForm<{ id: string }>("/files", form);
       onChange([...ids, r.id].join(","));
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "Không tải lên được");
+      setErr(e instanceof ApiError ? e.message : "Không tải lên được tệp");
     }
   }
   return (
     <div>
-      <div className="row">
+      <div className="row" style={{ gap: 6 }}>
         <input
           type="file"
-          aria-label={`Tải file cho ${label}`}
+          aria-label={`Tải tệp cho ${label}`}
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) void upload(f);
             e.target.value = "";
           }}
-          style={{ maxWidth: 280 }}
         />
-        {ids.map((id) => (
-          <span key={id} className="badge">
-            {id.slice(0, 8)}…{" "}
-            <button style={{ padding: "0 6px" }} onClick={() => onChange(ids.filter((x) => x !== id).join(","))} aria-label="Gỡ file">
-              ×
-            </button>
-          </span>
-        ))}
+        {ids.length > 0 && <span className="badge ok">{ids.length} tệp</span>}
+        {ids.length > 0 && (
+          <button type="button" className="sm" onClick={() => onChange("")}>Xóa</button>
+        )}
       </div>
-      {err && <div className="err" role="alert">{err}</div>}
+      {err && <div className="err">{err}</div>}
     </div>
   );
 }
 
-function CodegenPanel({
-  modules,
-  defaultModule,
-  onCreated,
+function ParamInput({
+  p,
+  value,
+  onChange,
 }: {
-  modules: ModuleDef[];
-  defaultModule: string;
-  onCreated: () => void;
+  p: TaskParam;
+  value: string;
+  onChange: (v: string) => void;
 }) {
-  const [modeTab, setModeTab] = useState<"codegen" | "manual">("codegen");
-  const [rawCode, setRawCode] = useState("");
-  const [cgModule, setCgModule] = useState(defaultModule || "MAINT");
-  const [cgNote, setCgNote] = useState("");
-  const [useAi, setUseAi] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [normRes, setNormRes] = useState<NormalizeResponse | null>(null);
-  const [drafts, setDrafts] = useState<CodegenDraft[]>([]);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-
-  // State cho tab Tạo thủ công / mới
-  const [manualForm, setManualForm] = useState<{
-    name: string;
-    module_code: string;
-    flow: string;
-    flow_code: string;
-    automation_mode: AutomationMode;
-    start_url: string;
-    rolesText: string;
-    writes: boolean;
-    test_prefix: string;
-    preconditionsText: string;
-    criteriaText: string;
-    stepsText: string;
-    manualChecklistText: string;
-    params: TaskParam[];
-    script: string;
-  }>({
-    name: "",
-    module_code: defaultModule || "MAINT",
-    flow: "",
-    flow_code: "DS",
-    automation_mode: "AUTO",
-    start_url: "/{subsystem}/create/list",
-    rolesText: "Nhân viên phụ trách",
-    writes: false,
-    test_prefix: "[AI TEST]",
-    preconditionsText: "",
-    criteriaText: "Trang tải xong và hiển thị đúng danh sách/kết quả",
-    stepsText: "Mở màn hình chức năng\nThực hiện thao tác kiểm tra",
-    manualChecklistText: "",
-    params: [],
-    script:
-      "await step('Mở và kiểm tra màn hình', async () => {\n  assert(Boolean(page.url()), 'Trang tải thành công');\n});\n",
-  });
-
-  useEffect(() => {
-    if (defaultModule) {
-      setCgModule(defaultModule);
-      setManualForm((prev) => ({ ...prev, module_code: defaultModule }));
-    }
-  }, [defaultModule]);
-
-  async function onPickFile(f: File) {
-    const txt = await f.text();
-    setRawCode(txt);
-    setMsg(null);
+  if (p.type === "file") return <FileParam value={value} onChange={onChange} label={p.label} />;
+  if (p.type === "select" && (p.options || []).length > 0) {
+    return (
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">-- Chọn {p.label} --</option>
+        {(p.options || []).map((opt) => (
+          <option key={opt} value={opt}>{opt}</option>
+        ))}
+      </select>
+    );
   }
-
-  async function runNormalize() {
-    if (!rawCode.trim()) return;
-    setBusy(true);
-    setMsg(null);
-    try {
-      const r = await api<NormalizeResponse>("/ai/codegen/normalize", {
-        method: "POST",
-        body: { raw_code: rawCode, module_code: cgModule, note: cgNote, use_ai: useAi },
-      });
-      setNormRes(r);
-      setDrafts(r.drafts.map((d) => ({ ...d, selected: true })));
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không phân tích được codegen" });
-    } finally {
-      setBusy(false);
-    }
+  if (p.type === "multiline" || p.type === "list") {
+    return <textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)} />;
   }
-
-  async function saveSelectedDrafts() {
-    const chosen = drafts.filter((d) => d.selected);
-    if (!chosen.length) return;
-    setBusy(true);
-    setMsg(null);
-    let savedCount = 0;
-    try {
-      for (const d of chosen) {
-        await api("/automation/tasks", {
-          method: "POST",
-          body: {
-            name: d.name,
-            module_code: d.module_code || cgModule || "MAINT",
-            flow: d.flow,
-            flow_code: d.flow_code,
-            automation_mode: d.automation_mode,
-            start_url: d.start_url,
-            steps: d.steps.length ? d.steps : [d.name],
-            script: d.automation_mode === "MANUAL" ? "" : d.script,
-            params: d.params,
-            required_roles: d.required_roles,
-            writes: d.writes,
-            preconditions: d.preconditions,
-            data_policy: d.data_policy,
-            expected_criteria: d.expected_criteria,
-            manual_checklist: d.manual_checklist,
-            activate_immediately: true,
-          },
-        });
-        savedCount++;
-      }
-      setMsg({ ok: true, text: `Đã lưu và kích hoạt ngay ${savedCount} tác vụ vào danh sách Module!` });
-      setDrafts([]);
-      setNormRes(null);
-      setRawCode("");
-      onCreated();
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : `Mới lưu được ${savedCount} tác vụ thì gặp lỗi` });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function createManualTask() {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const criteria = manualForm.criteriaText
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((desc, idx) => ({ id: `c_${idx + 1}`, description: desc, required: true }));
-      await api("/automation/tasks", {
-        method: "POST",
-        body: {
-          name: manualForm.name,
-          module_code: manualForm.module_code,
-          flow: manualForm.flow,
-          flow_code: manualForm.flow_code,
-          automation_mode: manualForm.automation_mode,
-          start_url: manualForm.start_url,
-          steps: manualForm.stepsText.split("\n").map((s) => s.trim()).filter(Boolean),
-          script: manualForm.automation_mode === "MANUAL" ? "" : manualForm.script,
-          params: manualForm.params,
-          required_roles: manualForm.rolesText.split(",").map((s) => s.trim()).filter(Boolean),
-          writes: manualForm.writes,
-          preconditions: manualForm.preconditionsText.split("\n").map((s) => s.trim()).filter(Boolean),
-          data_policy: { test_prefix: manualForm.test_prefix || "[AI TEST]", cleanup_strategy: "none" },
-          expected_criteria: criteria,
-          manual_checklist: manualForm.manualChecklistText.split("\n").map((s) => s.trim()).filter(Boolean),
-          activate_immediately: true,
-        },
-      });
-      setMsg({ ok: true, text: "Đã tạo và kích hoạt tác vụ mới!" });
-      setManualForm((prev) => ({ ...prev, name: "" }));
-      onCreated();
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không tạo được tác vụ" });
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
-    <details className="card" open>
-      <summary style={{ cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <strong>➕ Nhập từ <code>playwright codegen</code> hoặc Tạo tác vụ mới (Chạy thẳng Staging không cần duyệt tách trang)</strong>
-      </summary>
-
-      <div className="seg-tabs" style={{ marginTop: 10, marginBottom: 12 }}>
-        <button type="button" className={`seg-tab${modeTab === "codegen" ? " active" : ""}`} onClick={() => setModeTab("codegen")}>
-          ⚡ Dán / Tải code Playwright Codegen
-        </button>
-        <button type="button" className={`seg-tab${modeTab === "manual" ? " active" : ""}`} onClick={() => setModeTab("manual")}>
-          📝 Tạo mới (Tự động / Bán tự động / Thủ công)
-        </button>
-      </div>
-
-      {modeTab === "codegen" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
-            <div>
-              <label htmlFor="cg-mod">Module mục tiêu</label>
-              <select id="cg-mod" value={cgModule} onChange={(e) => setCgModule(e.target.value)} style={{ width: 230 }}>
-                <option value="DV5S">DV5S (Dùng chung MAINT / SCM / IOT)</option>
-                {modules.map((m) => (
-                  <option key={m.code} value={m.code}>
-                    {m.code}{m.name && m.name !== m.code ? ` — ${m.name}` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grow">
-              <label htmlFor="cg-note">Ghi chú vai trò / mục tiêu luồng (tùy chọn)</label>
-              <input
-                id="cg-note"
-                value={cgNote}
-                onChange={(e) => setCgNote(e.target.value)}
-                placeholder="VD: Luồng cho Quản trị module; DV5S = MAINT, SCM, IOT..."
-              />
-            </div>
-            <div>
-              <label htmlFor="cg-file">Hoặc nạp tệp `.spec.ts` / `.js`</label>
-              <input
-                id="cg-file"
-                ref={fileRef}
-                type="file"
-                accept=".ts,.js,.txt"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void onPickFile(f);
-                }}
-              />
-            </div>
-          </div>
-
-          <label htmlFor="cg-raw">Dán trực tiếp code sinh từ `npx playwright codegen ...` (hệ thống tự bỏ bước đăng nhập cứng, khử nhiễu gõ tiếng Việt &amp; tách nghiệp vụ)</label>
-          <textarea
-            id="cg-raw"
-            rows={7}
-            value={rawCode}
-            onChange={(e) => setRawCode(e.target.value)}
-            placeholder={"import { test, expect } from '@playwright/test';\ntest('test', async ({ page }) => {\n  ...\n});"}
-            style={{ fontFamily: "ui-monospace, Consolas, monospace", fontSize: 12.5 }}
-            spellCheck={false}
-          />
-
-          <div className="row" style={{ gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-            <label style={{ display: "flex", gap: 6, alignItems: "center", margin: 0 }}>
-              <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} style={{ width: "auto" }} />
-              Dùng AI tách luồng nghiệp vụ &amp; tối ưu selector (tự fallback về bộ tách chuẩn nếu chưa có API Key AI)
-            </label>
-            <button type="button" className="primary" disabled={busy || !rawCode.trim()} onClick={() => void runNormalize()}>
-              {busy ? "Đang phân tích & chuẩn hóa…" : "🔍 Phân tích & Tách luồng"}
-            </button>
-          </div>
-
-          {normRes && (
-            <div className="notice" style={{ marginTop: 4 }}>
-              <strong>Kết quả tiền xử lý:</strong> Rút gọn {normRes.cleaning_summary.raw_lines} dòng → {normRes.cleaning_summary.cleaned_lines} lệnh sạch
-              {normRes.cleaning_summary.stripped_login && " · Đã loại bỏ thông tin đăng nhập cứng"}
-              {normRes.cleaning_summary.fragile_selectors.length > 0 && ` · Phát hiện ${normRes.cleaning_summary.fragile_selectors.length} selector động đã làm sạch`}
-              {" · "}
-              <span className={`badge ${normRes.used_ai ? "ok" : "warn"}`}>
-                {normRes.used_ai ? `AI (${normRes.provider})` : "Chế độ chuẩn hóa tất định"}
-              </span>
-              {normRes.fallback_reason && <div className="muted" style={{ fontSize: 12 }}>Lưu ý AI: {normRes.fallback_reason}</div>}
-            </div>
-          )}
-
-          {drafts.map((d, idx) => (
-            <div key={idx} className="card" style={{ border: "1.5px solid var(--accent)" }}>
-              <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={d.selected}
-                  onChange={(e) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, selected: e.target.checked } : x)))}
-                  style={{ width: "auto" }}
-                />
-                <input
-                  className="grow"
-                  value={d.name}
-                  onChange={(e) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, name: e.target.value } : x)))}
-                  style={{ fontWeight: 600 }}
-                />
-                <select
-                  value={d.automation_mode}
-                  onChange={(e) =>
-                    setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, automation_mode: e.target.value as AutomationMode } : x)))
-                  }
-                  style={{ width: 150 }}
-                >
-                  <option value="AUTO">🟢 Tự động (AUTO)</option>
-                  <option value="SEMI_AUTO">🟡 Bán tự động</option>
-                  <option value="MANUAL">⚪ Thủ công (MANUAL)</option>
-                </select>
-                <input
-                  value={d.flow}
-                  onChange={(e) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, flow: e.target.value } : x)))}
-                  placeholder="Nhóm luồng (Flow)"
-                  style={{ width: 180 }}
-                />
-              </div>
-
-              {d.warnings.map((w, wi) => (
-                <div key={wi} className="notice" style={{ fontSize: 12, marginBottom: 6 }}>⚠ {w}</div>
-              ))}
-
-              {/* 5 nhóm đầu vào chuẩn */}
-              <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
-                <div>
-                  <label>1. URL bắt đầu (Staging hoặc /{`{subsystem}`}/...)</label>
-                  <input
-                    value={d.start_url}
-                    onChange={(e) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, start_url: e.target.value } : x)))}
-                  />
-                </div>
-                <div>
-                  <label>2. Gợi ý vai trò tài khoản (thông tin tham khảo)</label>
-                  <input
-                    value={d.required_roles.join(", ")}
-                    onChange={(e) =>
-                      setDrafts((prev) =>
-                        prev.map((x, j) =>
-                          j === idx
-                            ? { ...x, required_roles: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) }
-                            : x,
-                        ),
-                      )
-                    }
-                  />
-                </div>
-              </div>
-
-              <ParamBuilder
-                params={d.params}
-                onChange={(nextParams) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, params: nextParams } : x)))}
-              />
-
-              <div className="grid-2" style={{ gap: 8, marginTop: 8 }}>
-                <div>
-                  <label>4. Tiền điều kiện &amp; chính sách dữ liệu test</label>
-                  <div className="row" style={{ gap: 8, marginBottom: 4 }}>
-                    <label style={{ display: "flex", gap: 6, alignItems: "center", margin: 0 }}>
-                      <input
-                        type="checkbox"
-                        checked={d.writes}
-                        onChange={(e) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, writes: e.target.checked } : x)))}
-                        style={{ width: "auto" }}
-                      />
-                      Có ghi dữ liệu (ghép tiền tố test)
-                    </label>
-                    <input
-                      value={d.data_policy?.test_prefix ?? "[AI TEST]"}
-                      onChange={(e) =>
-                        setDrafts((prev) =>
-                          prev.map((x, j) => (j === idx ? { ...x, data_policy: { ...x.data_policy, test_prefix: e.target.value } } : x)),
-                        )
-                      }
-                      style={{ width: 120, fontSize: 12 }}
-                    />
-                  </div>
-                  <textarea
-                    rows={2}
-                    placeholder="Mỗi dòng 1 tiền điều kiện..."
-                    value={d.preconditions.join("\n")}
-                    onChange={(e) =>
-                      setDrafts((prev) =>
-                        prev.map((x, j) => (j === idx ? { ...x, preconditions: e.target.value.split("\n") } : x)),
-                      )
-                    }
-                  />
-                </div>
-                <div>
-                  <label>5. Tiêu chí kiểm tra Pass / Fail mong đợi</label>
-                  <textarea
-                    rows={3}
-                    value={d.expected_criteria.map((c) => c.description).join("\n")}
-                    onChange={(e) =>
-                      setDrafts((prev) =>
-                        prev.map((x, j) =>
-                          j === idx
-                            ? {
-                                ...x,
-                                expected_criteria: e.target.value
-                                  .split("\n")
-                                  .map((line, ci) => ({ id: `c_${ci + 1}`, description: line, required: true })),
-                              }
-                            : x,
-                        ),
-                      )
-                    }
-                  />
-                </div>
-              </div>
-
-              {d.automation_mode !== "MANUAL" ? (
-                <ScriptEditor
-                  script={d.script}
-                  params={d.params}
-                  onChangeScript={(nextScript) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, script: nextScript } : x)))}
-                  onChangeParams={(nextParams) => setDrafts((prev) => prev.map((x, j) => (j === idx ? { ...x, params: nextParams } : x)))}
-                />
-              ) : (
-                <div className="muted" style={{ marginTop: 8 }}>
-                  Tác vụ phân loại <strong>Thủ công (MANUAL)</strong> — hệ thống chỉ lưu quy trình &amp; checklist, không sinh script.
-                </div>
-              )}
-            </div>
-          ))}
-
-          {drafts.length > 0 && (
-            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
-              <button type="button" className="sm" onClick={() => setDrafts([])}>Bỏ bản nháp</button>
-              <button
-                type="button"
-                className="primary"
-                disabled={busy || drafts.filter((d) => d.selected).length === 0}
-                onClick={() => void saveSelectedDrafts()}
-              >
-                ✅ Lưu &amp; Kích hoạt ngay ({drafts.filter((d) => d.selected).length} tác vụ)
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {modeTab === "manual" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div className="grid-2" style={{ gap: 8 }}>
-            <div>
-              <label>Tên tác vụ *</label>
-              <input value={manualForm.name} onChange={(e) => setManualForm({ ...manualForm, name: e.target.value })} placeholder="VD: Xuất báo cáo hiệu suất" />
-            </div>
-            <div className="row" style={{ gap: 8 }}>
-              <div className="grow">
-                <label>Module *</label>
-                <select value={manualForm.module_code} onChange={(e) => setManualForm({ ...manualForm, module_code: e.target.value })}>
-                  <option value="DV5S">DV5S (Dùng chung MAINT / SCM / IOT)</option>
-                  {modules.map((m) => (
-                    <option key={m.code} value={m.code}>{m.code}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label>Phân loại</label>
-                <select
-                  value={manualForm.automation_mode}
-                  onChange={(e) => setManualForm({ ...manualForm, automation_mode: e.target.value as AutomationMode })}
-                >
-                  <option value="AUTO">🟢 Tự động</option>
-                  <option value="SEMI_AUTO">🟡 Bán tự động</option>
-                  <option value="MANUAL">⚪ Thủ công</option>
-                </select>
-              </div>
-            </div>
-            <div>
-              <label>1. URL bắt đầu (Staging hoặc /{`{subsystem}`}/...)</label>
-              <input value={manualForm.start_url} onChange={(e) => setManualForm({ ...manualForm, start_url: e.target.value })} />
-            </div>
-            <div>
-              <label>2. Gợi ý vai trò tài khoản (thông tin tham khảo)</label>
-              <input value={manualForm.rolesText} onChange={(e) => setManualForm({ ...manualForm, rolesText: e.target.value })} />
-            </div>
-            <div>
-              <label>Luồng nghiệp vụ (Flow)</label>
-              <input value={manualForm.flow} onChange={(e) => setManualForm({ ...manualForm, flow: e.target.value })} placeholder="VD: Danh sách phiếu" />
-            </div>
-            <div>
-              <label>4. Tiền điều kiện (mỗi dòng 1 ý) &amp; Ghi dữ liệu</label>
-              <div className="row" style={{ gap: 8, marginBottom: 4 }}>
-                <label style={{ display: "flex", gap: 6, alignItems: "center", margin: 0 }}>
-                  <input type="checkbox" checked={manualForm.writes} onChange={(e) => setManualForm({ ...manualForm, writes: e.target.checked })} style={{ width: "auto" }} />
-                  Ghi dữ liệu ({manualForm.test_prefix})
-                </label>
-              </div>
-              <textarea rows={2} value={manualForm.preconditionsText} onChange={(e) => setManualForm({ ...manualForm, preconditionsText: e.target.value })} />
-            </div>
-          </div>
-
-          <ParamBuilder params={manualForm.params} onChange={(p) => setManualForm({ ...manualForm, params: p })} />
-
-          <div className="grid-2" style={{ gap: 8 }}>
-            <div>
-              <label>Các bước thực hiện (mỗi dòng 1 bước)</label>
-              <textarea rows={3} value={manualForm.stepsText} onChange={(e) => setManualForm({ ...manualForm, stepsText: e.target.value })} />
-            </div>
-            <div>
-              <label>5. Tiêu chí kiểm tra Pass / Fail mong đợi</label>
-              <textarea rows={3} value={manualForm.criteriaText} onChange={(e) => setManualForm({ ...manualForm, criteriaText: e.target.value })} />
-            </div>
-          </div>
-
-          {manualForm.automation_mode !== "AUTO" && (
-            <div>
-              <label>Checklist kiểm tra thủ công (dành cho Bán tự động / Thủ công)</label>
-              <textarea rows={2} value={manualForm.manualChecklistText} onChange={(e) => setManualForm({ ...manualForm, manualChecklistText: e.target.value })} />
-            </div>
-          )}
-
-          {manualForm.automation_mode !== "MANUAL" && (
-            <ScriptEditor
-              script={manualForm.script}
-              params={manualForm.params}
-              onChangeScript={(s) => setManualForm({ ...manualForm, script: s })}
-              onChangeParams={(p) => setManualForm({ ...manualForm, params: p })}
-            />
-          )}
-
-          <div>
-            <button type="button" className="primary" disabled={busy || !manualForm.name.trim()} onClick={() => void createManualTask()}>
-              {manualForm.automation_mode === "MANUAL" ? "💾 Lưu tác vụ Thủ công" : "✅ Lưu & Kích hoạt ngay"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {msg && <div role={msg.ok ? "status" : "alert"} className={msg.ok ? "badge ok" : "err"} style={{ marginTop: 8 }}>{msg.text}</div>}
-    </details>
+    <input
+      type={p.type === "number" ? "number" : p.type === "date" ? "date" : "text"}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
   );
 }
 
-function TaskCard({
-  t,
-  onChange,
-  accounts,
-  schedules,
-  currentModule,
-}: {
-  t: AutoTask;
-  onChange: () => void;
-  accounts: Account[];
-  schedules: Schedule[];
-  currentModule: string;
-}) {
-  const [accountId, setAccountId] = useState("");
-  const [targetModule, setTargetModule] = useState(() =>
-    DV5S_TARGETS.includes(currentModule) ? currentModule : t.module_code === "DV5S" ? "MAINT" : "",
-  );
-  const [open, setOpen] = useState(false);
-  const [count, setCount] = useState(1);
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(t.params.map((p) => [p.key, p.value])));
-  const [editParams, setEditParams] = useState<TaskParam[]>(t.params);
-  const [editScript, setEditScript] = useState("");
-  const [loadedScript, setLoadedScript] = useState("");
-  const [editRoles, setEditRoles] = useState((t.required_roles || []).join(", "));
-  const [editPre, setEditPre] = useState((t.preconditions || []).join("\n"));
-  const [editCriteria, setEditCriteria] = useState((t.expected_criteria || []).map((c) => c.description).join("\n"));
-  const [editStartUrl, setEditStartUrl] = useState(t.start_url);
-  const [editMode, setEditMode] = useState<AutomationMode>(t.automation_mode || "AUTO");
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [savingCode, setSavingCode] = useState(false);
+type Schedule = {
+  id: string;
+  task_id: string;
+  interval_minutes: number;
+  run_count: number;
+  enabled: boolean;
+  target_module?: string | null;
+  next_run_at: string;
+  last_run_at: string | null;
+  last_status: string;
+  account_id?: string | null;
+};
 
-  const mode = t.automation_mode || "AUTO";
-  const mMeta = MODE_META[mode] || MODE_META.AUTO;
-  const isSharedCluster = t.module_code === "DV5S" || Boolean(t.inherited_from_cluster);
+function AutomationContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const [overview, setOverview] = useState<AutomationOverview | null>(null);
+  const [tasks, setTasks] = useState<AutoTask[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [envs, setEnvs] = useState<Environment[]>([]);
+  const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState("");
+
+  const [tab, setTab] = useState<"runs" | "run" | "schedules">("runs");
+  const [sourcePage, setSourcePage] = useState(0);
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [runsQ, setRunsQ] = useState("");
+  const [openMenuSource, setOpenMenuSource] = useState<string | null>(null);
+
+  // Chi tiết lần chạy
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [drawerTask, setDrawerTask] = useState<DrawerTask | null>(null);
+
+  // Tab Chạy kịch bản (Run Suite / Test Case)
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [focusedTaskId, setFocusedTaskId] = useState("");
+  const [runAccountId, setRunAccountId] = useState("");
+  const [runTargetMod, setRunTargetMod] = useState("MAINT");
+  const [runCount, setRunCount] = useState(1);
+  const [paramValues, setParamValues] = useState<Record<string, Record<string, string>>>({});
+  const [runMsg, setRunMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [running, setRunning] = useState(false);
+
+  // Tab Lịch chạy
+  const [schedTaskId, setSchedTaskId] = useState("");
+  const [schedAccountId, setSchedAccountId] = useState("");
+  const [schedTargetMod, setSchedTargetMod] = useState("");
+  const [schedInterval, setSchedInterval] = useState(60);
+  const [schedMsg, setSchedMsg] = useState("");
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [ov, ts, accs, es, sc] = await Promise.all([
+        api<AutomationOverview>("/automation/overview"),
+        api<AutoTask[]>("/automation/tasks"),
+        api<Account[]>("/accounts"),
+        api<Environment[]>("/environments"),
+        api<Schedule[]>("/automation/schedules"),
+      ]);
+      setOverview(ov);
+      setTasks(ts);
+      setAccounts(accs);
+      setEnvs(es);
+      setSchedules(sc);
+      setLoadErr("");
+
+      const initParams: Record<string, Record<string, string>> = {};
+      for (const t of ts) {
+        initParams[t.id] = Object.fromEntries(t.params.map((p) => [p.key, p.value]));
+      }
+      setParamValues((prev) => ({ ...initParams, ...prev }));
+    } catch (e) {
+      setLoadErr(e instanceof Error ? e.message : "Không tải được dữ liệu kiểm thử tự động");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    setEditParams(t.params);
-    setValues(Object.fromEntries(t.params.map((p) => [p.key, p.value])));
-  }, [t.params]);
+    void loadAll();
+    const t = setInterval(() => void loadAll(), 8000);
+    return () => clearInterval(t);
+  }, [loadAll]);
 
-  async function toggleOpen() {
-    const next = !open;
-    setOpen(next);
-    if (next && mode !== "MANUAL" && !loadedScript) {
-      try {
-        const d = await api<{ script_by_version: Record<string, string>; versions: { version_no: number; status: string }[] }>(
-          `/automation/tasks/${t.id}`,
-        );
-        const approved = d.versions.find((v) => v.status === "APPROVED") ?? d.versions[0];
-        const s = approved ? d.script_by_version[String(approved.version_no)] ?? "" : "";
-        setLoadedScript(s);
-        setEditScript(s);
-      } catch { /* ignore */ }
+  useEffect(() => {
+    const tParam = searchParams.get("tab");
+    const taskParam = searchParams.get("task_id");
+    if (tParam === "run" || tParam === "runs" || tParam === "schedules") {
+      setTab(tParam);
+    }
+    if (taskParam) {
+      setFocusedTaskId(taskParam);
+      setSelectedTaskIds((prev) => (prev.includes(taskParam) ? prev : [taskParam]));
+      setSchedTaskId(taskParam);
+    }
+  }, [searchParams]);
+
+  const stagingEnvIds = useMemo(
+    () => new Set(envs.filter((e) => e.type === "STAGING" && e.is_active).map((e) => e.id)),
+    [envs],
+  );
+  const stagingAccounts = useMemo(
+    () => accounts.filter((a) => stagingEnvIds.has(a.environment_id)),
+    [accounts, stagingEnvIds],
+  );
+  useEffect(() => {
+    if (!runAccountId && stagingAccounts.length > 0) {
+      setRunAccountId(stagingAccounts[0].id);
+    }
+    if (!schedAccountId && stagingAccounts.length > 0) {
+      setSchedAccountId(stagingAccounts[0].id);
+    }
+  }, [stagingAccounts, runAccountId, schedAccountId]);
+
+  const runnableTasks = useMemo(() => tasks.filter((t) => t.runnable), [tasks]);
+  useEffect(() => {
+    if (!focusedTaskId && runnableTasks.length > 0) {
+      setFocusedTaskId(runnableTasks[0].id);
+    }
+    if (!schedTaskId && runnableTasks.length > 0) {
+      setSchedTaskId(runnableTasks[0].id);
+    }
+  }, [runnableTasks, focusedTaskId, schedTaskId]);
+
+  const sources = overview?.active_sources || [];
+  const pageSize = 4;
+  const totalSourcePages = Math.max(1, Math.ceil(sources.length / pageSize));
+  const safeSourcePage = Math.min(sourcePage, totalSourcePages - 1);
+  const visibleSources = sources.slice(safeSourcePage * pageSize, safeSourcePage * pageSize + pageSize);
+
+  const filteredRuns = useMemo(() => {
+    const kw = runsQ.trim().toLowerCase();
+    return (overview?.recent_runs || []).filter((ex) => {
+      if (sourceFilter && (ex.module_code || "").toUpperCase() !== sourceFilter) return false;
+      if (statusFilter && ex.status !== statusFilter) return false;
+      if (kw) {
+        const hay = `${ex.case_code || ""} ${ex.task_name || ""} ${ex.module_code || ""} ${ex.account_name || ""} ${ex.source?.title || ""}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [overview, sourceFilter, statusFilter, runsQ]);
+
+  const filteredRunnableTasks = useMemo(() => {
+    if (!sourceFilter) return runnableTasks;
+    return runnableTasks.filter(
+      (t) => t.module_code.toUpperCase() === sourceFilter || (t.target_modules || []).includes(sourceFilter),
+    );
+  }, [runnableTasks, sourceFilter]);
+
+  async function queueSelectedRuns() {
+    const targets = selectedTaskIds.length > 0 ? selectedTaskIds : focusedTaskId ? [focusedTaskId] : [];
+    if (targets.length === 0) return;
+    setRunning(true);
+    setRunMsg(null);
+    let queuedTotal = 0;
+    let firstExecId: string | null = null;
+    try {
+      for (const tid of targets) {
+        const taskObj = tasks.find((x) => x.id === tid);
+        const r = await api<{ executions: { id: string }[] }>(`/automation/tasks/${tid}/run`, {
+          method: "POST",
+          body: {
+            account_id: runAccountId || null,
+            params: paramValues[tid] || {},
+            count: runCount,
+            ...(taskObj?.module_code === "DV5S" ? { target_module: runTargetMod } : {}),
+          },
+        });
+        queuedTotal += r.executions?.length || 1;
+        if (!firstExecId && r.executions?.[0]?.id) firstExecId = r.executions[0].id;
+      }
+      setRunMsg({ ok: true, text: `Đã xếp hàng ${queuedTotal} lượt chạy trên Staging. Đang mở nhật ký thực thi thời gian thực.` });
+      setTab("runs");
+      if (firstExecId) setDetailId(firstExecId);
+      await loadAll();
+    } catch (e) {
+      setRunMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không xếp hàng chạy được" });
+    } finally {
+      setRunning(false);
     }
   }
 
-  async function run() {
-    setMsg(null);
+  async function createNewSchedule() {
+    if (!schedTaskId) return;
+    setSchedMsg("");
     try {
-      const r = await api<{ executions: unknown[] }>(`/automation/tasks/${t.id}/run`, {
+      await api("/automation/schedules", {
         method: "POST",
         body: {
-          count,
-          params: values,
-          ...(accountId ? { account_id: accountId } : {}),
-          ...(isSharedCluster && targetModule ? { target_module: targetModule } : {}),
+          task_id: schedTaskId,
+          interval_minutes: schedInterval,
+          account_id: schedAccountId || null,
+          ...(schedTargetMod ? { target_module: schedTargetMod } : {}),
         },
       });
-      setMsg({ ok: true, text: `Đã xếp hàng ${r.executions.length} lần chạy trên Staging.` });
-      onChange();
+      await loadAll();
     } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không xếp hàng được" });
+      setSchedMsg(e instanceof ApiError ? e.message : "Không tạo được lịch chạy");
     }
   }
 
-  async function saveMetaAndInputs() {
-    setMsg(null);
-    try {
-      await api(`/automation/tasks/${t.id}`, {
-        method: "PATCH",
-        body: {
-          start_url: editStartUrl,
-          automation_mode: editMode,
-          required_roles: editRoles.split(",").map((s) => s.trim()).filter(Boolean),
-          preconditions: editPre.split("\n").map((s) => s.trim()).filter(Boolean),
-          expected_criteria: editCriteria
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean)
-            .map((desc, idx) => ({ id: `c_${idx + 1}`, description: desc, required: true })),
-        },
-      });
-      await api(`/automation/tasks/${t.id}/params`, { method: "PUT", body: { params: editParams } });
-      setMsg({ ok: true, text: "Đã lưu 5 nhóm đầu vào & tham số." });
-      onChange();
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không lưu được thông tin" });
-    }
-  }
-
-  async function saveCodeAndActivate() {
-    setSavingCode(true);
-    setMsg(null);
-    try {
-      await api(`/automation/tasks/${t.id}/params`, { method: "PUT", body: { params: editParams } });
-      if (editScript.trim() && editScript !== loadedScript) {
-        await api(`/automation/tasks/${t.id}/versions`, {
-          method: "POST",
-          body: { script: editScript, note: "QC chỉnh sửa trực tiếp", origin: "human", activate_immediately: true },
-        });
-        setLoadedScript(editScript);
-        setMsg({ ok: true, text: "Đã lưu code mới, tham số & kích hoạt chạy ngay!" });
-      } else {
-        setMsg({ ok: true, text: "Đã cập nhật tham số." });
-      }
-      onChange();
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không lưu được code" });
-    } finally {
-      setSavingCode(false);
-    }
-  }
-
-  async function activate(verId: string, verNo: number) {
-    setMsg(null);
-    try {
-      await api(`/automation/tasks/${t.id}/versions/${verId}/activate`, { method: "POST" });
-      setMsg({ ok: true, text: `Đã kích hoạt phiên bản v${verNo} để chạy.` });
-      onChange();
-    } catch (e) {
-      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Không kích hoạt được" });
-    }
-  }
-
-  async function removeTask() {
-    if (!confirm(`Xóa tác vụ "${t.name}"?`)) return;
-    await api(`/automation/tasks/${t.id}`, { method: "DELETE" });
-    onChange();
-  }
-
-  const modColor = getModuleColor(t.module_code);
+  const m = overview?.metrics;
+  const focusedTask = tasks.find((t) => t.id === focusedTaskId) || runnableTasks[0] || null;
+  const tasksMap = useMemo(() => Object.fromEntries(tasks.map((t) => [t.id, t])), [tasks]);
 
   return (
-    <article className="card">
-      <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-        <span className="badge" style={{ background: `${modColor}18`, color: modColor, borderColor: `${modColor}55` }}>{t.module_code}</span>
-        {t.inherited_from_cluster && <span className="badge">Dùng chung {t.inherited_from_cluster}</span>}
-        <span className={`badge ${mMeta.cls}`}>{mMeta.icon} {mMeta.label}</span>
-        <strong className="grow">{t.name}</strong>
-        {t.required_roles.length > 0 && (
-          <span className="muted" style={{ fontSize: 11.5 }} title="Chỉ là thông tin gợi ý tài khoản nên dùng">
-            Gợi ý: {t.required_roles.join(", ")}
-          </span>
-        )}
-        {t.created_at && <span className="badge date">{formatDateBadge(t.created_at)}</span>}
-        {t.writes && <span className="badge warn">Ghi dữ liệu</span>}
-        {mode !== "MANUAL" && (
-          <span className={`badge ${t.runnable ? "ok" : "warn"}`}>
-            {t.runnable ? `Sẵn sàng (v${t.approved_version})` : "Chưa kích hoạt"}
-          </span>
-        )}
-        <button type="button" className="sm" onClick={() => void toggleOpen()}>{open ? "Thu gọn" : "Chi tiết & Code"}</button>
-        <button type="button" className="sm danger" onClick={() => void removeTask()}>Xóa</button>
+    <div>
+      <div className="page-head">
+        <div className="row" style={{ gap: 10, alignItems: "center" }}>
+          <h2 style={{ margin: 0 }}>Thực thi &amp; Báo cáo Automation</h2>
+          {sourceFilter && (
+            <button type="button" className="sm" onClick={() => setSourceFilter("")}>
+              Đang lọc Module: <b>{sourceFilter}</b> ✕
+            </button>
+          )}
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <button type="button" className="sm" onClick={() => router.push("/test-cases")}>
+            📋 Kho Test Case
+          </button>
+          <button type="button" className="primary sm" onClick={() => setTab("run")}>
+            ▶ Chạy kịch bản mới
+          </button>
+        </div>
       </div>
 
-      {open && (
-        <div style={{ marginTop: 10 }}>
-          {/* 5 nhóm đầu vào chuẩn */}
-          <div className="grid-2" style={{ gap: 8, marginBottom: 8 }}>
-            <div>
-              <label>1. URL bắt đầu</label>
-              <input value={editStartUrl} onChange={(e) => setEditStartUrl(e.target.value)} />
-            </div>
-            <div>
-              <label>2. Gợi ý vai trò tài khoản (không bắt buộc khi chạy)</label>
-              <input value={editRoles} onChange={(e) => setEditRoles(e.target.value)} />
-            </div>
-            <div>
-              <label>Phân loại tác vụ</label>
-              <select value={editMode} onChange={(e) => setEditMode(e.target.value as AutomationMode)}>
-                <option value="AUTO">🟢 Tự động (AUTO)</option>
-                <option value="SEMI_AUTO">🟡 Bán tự động (SEMI_AUTO)</option>
-                <option value="MANUAL">⚪ Thủ công (MANUAL)</option>
-              </select>
-            </div>
-            <div>
-              <label>4. Tiền điều kiện (mỗi dòng 1 ý)</label>
-              <textarea rows={2} value={editPre} onChange={(e) => setEditPre(e.target.value)} />
-            </div>
+      {loadErr && <div className="err" role="alert" style={{ marginBottom: 12 }}>{loadErr}</div>}
+
+      {/* 1. Rich test result metrics & highlights */}
+      <div className="tm-kpi-grid">
+        <div className="tm-kpi-card" style={{ "--kpi-c": "#1d9bf0" } as React.CSSProperties}>
+          <div className="muted" style={{ fontSize: 11.5, fontWeight: 700 }}>TỔNG LƯỢT CHẠY</div>
+          <div className="tm-kpi-val">{m?.total_runs ?? 0}</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>
+            {m?.active_runs ? `${m.active_runs} đang thực thi` : "Runner sẵn sàng"}
           </div>
-          <div style={{ marginBottom: 8 }}>
-            <label>5. Tiêu chí kiểm tra Pass / Fail mong đợi</label>
-            <textarea rows={2} value={editCriteria} onChange={(e) => setEditCriteria(e.target.value)} />
+        </div>
+        <div className="tm-kpi-card" style={{ "--kpi-c": "#3bb55d" } as React.CSSProperties}>
+          <div className="muted" style={{ fontSize: 11.5, fontWeight: 700 }}>TỶ LỆ ĐẠT</div>
+          <div className="tm-kpi-val" style={{ color: "#16a34a" }}>{m?.pass_rate_pct ?? 0}%</div>
+          <div className="bar-track" style={{ height: 6, marginTop: 4 }}>
+            <div
+              className="bar-fill"
+              style={{
+                width: `${m?.pass_rate_pct ?? 0}%`,
+                background: (m?.pass_rate_pct ?? 0) >= 80 ? "#3bb55d" : "#f59e0b",
+              }}
+            />
           </div>
-
-          <div className="row" style={{ marginBottom: 10, justifyContent: "flex-end" }}>
-            <button type="button" className="sm" onClick={() => void saveMetaAndInputs()}>💾 Lưu thông tin 5 nhóm đầu vào</button>
+          <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
+            {m?.passed_runs ?? 0} Đạt · {m?.failed_runs ?? 0} Lỗi
           </div>
+        </div>
+        <div className="tm-kpi-card" style={{ "--kpi-c": "#8b5cf6" } as React.CSSProperties}>
+          <div className="muted" style={{ fontSize: 11.5, fontWeight: 700 }}>ĐỘ PHỦ SCRIPT AUTO</div>
+          <div className="tm-kpi-val">{m?.auto_ready_cases ?? 0}/{m?.total_cases ?? 0}</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>
+            {m?.coverage_pct ?? 0}% Test Case có Script chạy
+          </div>
+        </div>
+        <div className="tm-kpi-card" style={{ "--kpi-c": "#f59e0b" } as React.CSSProperties}>
+          <div className="muted" style={{ fontSize: 11.5, fontWeight: 700 }}>THỜI GIAN TB / RUN</div>
+          <div className="tm-kpi-val">{fmtMmSs(m?.avg_duration_ms)}</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>Phút : Giây trung bình</div>
+        </div>
+        <div className="tm-kpi-card" style={{ "--kpi-c": (m?.online_runners ?? 0) > 0 ? "#16a34a" : "#ef4444" } as React.CSSProperties}>
+          <div className="muted" style={{ fontSize: 11.5, fontWeight: 700 }}>TRÌNH DUYỆT TỰ ĐỘNG</div>
+          <div className="tm-kpi-val" style={{ fontSize: 18 }}>
+            {(m?.online_host_runners ?? 0) > 0
+              ? "Chrome Windows hiển thị"
+              : (m?.online_runners ?? 0) > 0
+                ? "Chạy ngầm tự động"
+                : "Chưa sẵn sàng"}
+          </div>
+          <div className="muted" style={{ fontSize: 11.5 }}>
+            {(m?.online_host_runners ?? 0) > 0
+              ? "Mở cửa sổ trình duyệt khi chạy"
+              : (m?.online_runners ?? 0) > 0
+                ? "Xem trực tiếp cửa sổ Chromium trong Kết quả"
+                : "Kiểm tra dịch vụ runner-docker trong Docker Compose"}
+          </div>
+        </div>
+      </div>
 
-          {t.steps.length > 0 && (
-            <div style={{ marginBottom: 8 }}>
-              <strong style={{ fontSize: 12.5 }}>Các bước thực hiện:</strong>
-              <ol style={{ margin: "4px 0 0 18px", fontSize: 12.5 }}>{t.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
-            </div>
-          )}
+      {/* 2. Báo cáo theo Module */}
+      <div className="tm-sources-head">
+        <div className="tm-sources-title">BÁO CÁO THEO MODULE</div>
+        <div className="tm-pager">
+          <button
+            type="button"
+            disabled={safeSourcePage === 0}
+            onClick={() => setSourcePage((p) => Math.max(0, p - 1))}
+            aria-label="Trang Module trước"
+          >
+            ←
+          </button>
+          <span>{safeSourcePage + 1}/{totalSourcePages}</span>
+          <button
+            type="button"
+            disabled={safeSourcePage >= totalSourcePages - 1}
+            onClick={() => setSourcePage((p) => Math.min(totalSourcePages - 1, p + 1))}
+            aria-label="Trang Module tiếp"
+          >
+            →
+          </button>
+        </div>
+      </div>
 
-          {(t.manual_checklist || []).length > 0 && (
-            <div className="notice" style={{ marginBottom: 8 }}>
-              <strong>Checklist kiểm tra thủ công:</strong>
-              <ul style={{ margin: "4px 0 0 18px" }}>
-                {(t.manual_checklist || []).map((c, i) => <li key={i}>{c}</li>)}
-              </ul>
-            </div>
-          )}
-
-          {mode !== "MANUAL" && (
-            <>
-              <div className="row" style={{ marginBottom: 6, flexWrap: "wrap", gap: 6 }}>
-                {t.versions.map((v) => (
-                  <span key={v.id} className="row" style={{ gap: 4 }}>
-                    <span className={`badge ${VSTATUS[v.status]?.cls}`} title={v.sha256}>
-                      v{v.version_no} · {VSTATUS[v.status]?.label || v.status} · {v.origin}
+      {loading ? (
+        <div className="card muted" style={{ textAlign: "center", padding: 24 }}>Đang tải báo cáo theo Module…</div>
+      ) : visibleSources.length === 0 ? (
+        <div className="card notice" style={{ marginBottom: 16 }}>
+          Chưa có Module nào có Test Case / Script hoạt động. Hãy vào <a href="/test-cases">Kho Test Case</a> để tạo Test Case &amp; Script!
+        </div>
+      ) : (
+        <div className="tm-sources-grid">
+          {visibleSources.map((src: ActiveSourceCard) => {
+            const padCount = Math.max(0, 20 - src.bars.length);
+            const selected = sourceFilter === src.source_code;
+            const durationDisplay = fmtMmSs(src.last_duration_ms || src.avg_duration_ms);
+            const passPct = src.total_runs > 0 ? Math.round((src.passed_runs / src.total_runs) * 100) : 0;
+            return (
+              <div
+                key={src.source_code}
+                className={`tm-source-card${selected ? " selected" : ""}`}
+                style={{ position: "relative" }}
+              >
+                <div className="tm-source-top">
+                  <div className="tm-source-ident">
+                    <span className={`tm-status-dot ${src.status}`} title={`Trạng thái gần nhất: ${src.status}`} />
+                    <span
+                      className="badge"
+                      style={{ background: getModuleColor(src.source_code), color: "#fff", border: 0, fontWeight: 700 }}
+                    >
+                      {src.source_code}
                     </span>
-                    {v.status === "PENDING" && (
-                      <button type="button" className="sm primary" onClick={() => void activate(v.id, v.version_no)}>
-                        Kích hoạt v{v.version_no}
-                      </button>
-                    )}
-                  </span>
-                ))}
-              </div>
-
-              <ScriptEditor
-                script={editScript}
-                params={editParams}
-                onChangeScript={setEditScript}
-                onChangeParams={(next) => {
-                  setEditParams(next);
-                  setValues(Object.fromEntries(next.map((p) => [p.key, p.value])));
-                }}
-              />
-
-              <div className="row" style={{ marginTop: 8, justifyContent: "flex-end", gap: 8 }}>
-                <button type="button" className="primary sm" disabled={savingCode} onClick={() => void saveCodeAndActivate()}>
-                  {savingCode ? "Đang lưu…" : "💾 Lưu code & tham số & Kích hoạt ngay"}
-                </button>
-              </div>
-
-              {/* Khung chạy thử trực tiếp trên Staging */}
-              <div className="card" style={{ marginTop: 10, background: "var(--panel-alt)" }}>
-                <strong style={{ fontSize: 13 }}>▶ Chạy thử trên Staging</strong>
-                <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-                  {t.required_roles.length > 0
-                    ? `Gợi ý tài khoản vai trò: ${t.required_roles.join(", ")} (chỉ để tham khảo — bạn chọn bất kỳ tài khoản Staging nào bên dưới đều chạy được).`
-                    : "Chọn tài khoản Staging bạn muốn dùng để chạy."}
-                </div>
-
-                {t.params.map((p) => (
-                  <div key={p.key} style={{ marginBottom: 6 }}>
-                    <label htmlFor={`${t.id}-run-${p.key}`}>{p.label || p.key}</label>
-                    {p.type === "file" ? (
-                      <FileParam label={p.label || p.key} value={values[p.key] ?? ""} onChange={(v) => setValues({ ...values, [p.key]: v })} />
-                    ) : p.type === "multiline" ? (
-                      <textarea id={`${t.id}-run-${p.key}`} rows={2} value={values[p.key] ?? ""} onChange={(e) => setValues({ ...values, [p.key]: e.target.value })} />
-                    ) : p.type === "select" && (p.options || []).length > 0 ? (
-                      <select id={`${t.id}-run-${p.key}`} value={values[p.key] ?? ""} onChange={(e) => setValues({ ...values, [p.key]: e.target.value })}>
-                        {(p.options || []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
-                      </select>
-                    ) : (
-                      <input id={`${t.id}-run-${p.key}`} value={values[p.key] ?? ""} onChange={(e) => setValues({ ...values, [p.key]: e.target.value })} />
+                    <button
+                      type="button"
+                      className="tm-source-name"
+                      onClick={() => setSourceFilter((cur) => (cur === src.source_code ? "" : src.source_code))}
+                      title={`Bấm để lọc báo cáo theo module ${src.module_name}`}
+                    >
+                      {src.module_name || src.source_code}
+                    </button>
+                    <span className="badge" style={{ fontSize: 10.5 }}>{src.case_count} TC</span>
+                  </div>
+                  <div style={{ position: "relative" }}>
+                    <button
+                      type="button"
+                      className="sm"
+                      style={{ border: 0, background: "transparent", fontSize: 15, padding: "2px 6px" }}
+                      onClick={() => setOpenMenuSource((cur) => (cur === src.source_code ? null : src.source_code))}
+                      aria-label={`Menu module ${src.source_code}`}
+                    >
+                      ≡
+                    </button>
+                    {openMenuSource === src.source_code && (
+                      <div
+                        className="card"
+                        style={{
+                          position: "absolute",
+                          right: 0,
+                          top: "100%",
+                          zIndex: 40,
+                          minWidth: 190,
+                          padding: 6,
+                          boxShadow: "0 8px 24px rgba(15,23,42,0.18)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="sm"
+                          style={{ justifyContent: "flex-start" }}
+                          onClick={() => {
+                            setSourceFilter(src.source_code);
+                            setTab("run");
+                            setOpenMenuSource(null);
+                          }}
+                        >
+                          ▶ Chạy kịch bản module này
+                        </button>
+                        <button
+                          type="button"
+                          className="sm"
+                          style={{ justifyContent: "flex-start" }}
+                          onClick={() => router.push("/test-cases")}
+                        >
+                          📋 Mở Kho Test Case
+                        </button>
+                      </div>
                     )}
                   </div>
-                ))}
+                </div>
 
-                <div className="row" style={{ gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                  {isSharedCluster && (
-                    <>
-                      <label htmlFor={`${t.id}-tm`} style={{ margin: 0, fontSize: 12 }}>Module chạy</label>
-                      <select id={`${t.id}-tm`} value={targetModule} onChange={(e) => setTargetModule(e.target.value)} style={{ width: 110 }}>
-                        {DV5S_TARGETS.map((m) => <option key={m} value={m}>{m}</option>)}
-                      </select>
-                    </>
-                  )}
-                  <label htmlFor={`${t.id}-n`} style={{ margin: 0, fontSize: 12 }}>Số lần</label>
-                  <input id={`${t.id}-n`} type="number" min={1} max={50} value={count} onChange={(e) => setCount(Number(e.target.value))} style={{ width: 70 }} />
-                  <label htmlFor={`${t.id}-acc`} style={{ margin: 0, fontSize: 12 }}>Tài khoản Staging</label>
-                  <select id={`${t.id}-acc`} value={accountId} onChange={(e) => setAccountId(e.target.value)} style={{ width: "auto", minWidth: 200 }}>
-                    <option value="">Tự chọn tài khoản Staging</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.role_label || "chưa ghi vai trò"})
-                      </option>
-                    ))}
-                  </select>
-                  <button type="button" className="primary" disabled={!t.runnable} onClick={() => void run()}>
-                    ▶ Chạy thử trên Staging
-                  </button>
+                {/* 20 lần chạy gần nhất theo Module */}
+                <div className="tm-bars-wrap" title="20 lần chạy gần nhất: Xanh đạt, Đỏ lỗi">
+                  {Array.from({ length: padCount }).map((_, idx) => (
+                    <div key={`pad-${idx}`} className="tm-bar-col empty" />
+                  ))}
+                  {src.bars.map((bar) => {
+                    const tip = `${bar.status} · ${fmtMmSs(bar.duration_ms)} · ${new Date(bar.at).toLocaleString("vi-VN")}`;
+                    if (bar.failed > 0) {
+                      return (
+                        <div
+                          key={bar.execution_id}
+                          className="tm-bar-col"
+                          title={tip}
+                          onClick={() => setDetailId(bar.execution_id)}
+                        >
+                          <div className="tm-bar-fail" style={{ height: "16%" }} />
+                          <div className="tm-bar-pass" style={{ height: "72%" }} />
+                        </div>
+                      );
+                    }
+                    if (bar.passed > 0) {
+                      return (
+                        <div
+                          key={bar.execution_id}
+                          className="tm-bar-col"
+                          title={tip}
+                          onClick={() => setDetailId(bar.execution_id)}
+                        >
+                          <div className="tm-bar-pass" style={{ height: "84%" }} />
+                        </div>
+                      );
+                    }
+                    return (
+                      <div
+                        key={bar.execution_id}
+                        className="tm-bar-col"
+                        title={tip}
+                        onClick={() => setDetailId(bar.execution_id)}
+                      >
+                        <div className="tm-bar-run" style={{ height: "55%" }} />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="tm-source-foot">
+                  <span>
+                    ⚙ {src.total_runs.toLocaleString("vi-VN")} lượt chạy ·{" "}
+                    <b style={{ color: "#16a34a" }}>{src.passed_runs}</b> Đạt /{" "}
+                    <b style={{ color: "#dc2626" }}>{src.failed_runs}</b> Lỗi · {passPct}%
+                  </span>
+                  <span>🕒 {durationDisplay}</span>
                 </div>
               </div>
-
-              <Schedules t={t} schedules={schedules} targetModule={isSharedCluster ? targetModule : ""} onChange={onChange} />
-              <AiCode t={t} onDone={onChange} />
-            </>
-          )}
-
-          {msg && <div role={msg.ok ? "status" : "alert"} className={msg.ok ? "badge ok" : "err"} style={{ marginTop: 8 }}>{msg.text}</div>}
+            );
+          })}
         </div>
       )}
-    </article>
+
+      {/* 3. Tabs Test Runs / Run Suite / Schedules */}
+      <div className="tabs" style={{ marginBottom: 12 }}>
+        <button type="button" className={tab === "runs" ? "active" : ""} onClick={() => setTab("runs")}>
+          Lịch sử Test Runs · {filteredRuns.length}
+        </button>
+        <button type="button" className={tab === "run" ? "active" : ""} onClick={() => setTab("run")}>
+          ▶ Chạy kịch bản trên Staging · {filteredRunnableTasks.length}
+        </button>
+        <button type="button" className={tab === "schedules" ? "active" : ""} onClick={() => setTab("schedules")}>
+          Lịch chạy định kỳ · {schedules.length}
+        </button>
+      </div>
+
+      {tab === "runs" && (
+        <div className="card">
+          <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+            <input
+              className="grow"
+              value={runsQ}
+              onChange={(e) => setRunsQ(e.target.value)}
+              placeholder="Tìm theo mã TC-..., tên Test Case, nguồn Bug/Function, tài khoản..."
+              style={{ minWidth: 220 }}
+            />
+            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} style={{ width: 170 }}>
+              <option value="">Module: Tất cả</option>
+              {sources.map((s) => (
+                <option key={s.source_code} value={s.source_code}>
+                  {s.source_code} — {s.module_name || s.source_code}
+                </option>
+              ))}
+            </select>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ width: 150 }}>
+              <option value="">Trạng thái: Tất cả</option>
+              <option value="PASSED">Đạt</option>
+              <option value="FAILED">Lỗi</option>
+              <option value="RUNNING">Đang chạy</option>
+              <option value="QUEUED">Đang chờ</option>
+            </select>
+          </div>
+
+          {filteredRuns.length === 0 ? (
+            <div className="empty" style={{ padding: 24 }}>
+              Chưa có lượt chạy nào. Chuyển sang tab <b>▶ Chạy kịch bản trên Staging</b> để chạy thử Test Case ngay.
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: 110 }}>Trạng thái</th>
+                    <th>Test Case &amp; Liên kết nguồn</th>
+                    <th style={{ width: 115 }}>Module</th>
+                    <th style={{ width: 145 }}>Tài khoản</th>
+                    <th style={{ width: 85 }}>Thời lượng</th>
+                    <th style={{ width: 130 }}>Thời điểm</th>
+                    <th style={{ width: 115 }}>Chi tiết</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRuns.map((ex: Execution) => {
+                    const st = ESTATUS[ex.status] || { label: ex.status, cls: "" };
+                    return (
+                      <tr key={ex.id}>
+                        <td><span className={`badge ${st.cls}`}>{st.label}</span></td>
+                        <td>
+                          <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                            {ex.is_login_run ? (
+                              <>
+                                <span className="badge ai">🔑 Đăng nhập</span>
+                                {ex.login_target_url ? (
+                                  <a
+                                    href={ex.login_target_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{ fontWeight: 600 }}
+                                  >
+                                    {ex.task_name || "Đăng nhập tự động"} ↗
+                                  </a>
+                                ) : (
+                                  <a href="/environments" style={{ fontWeight: 600 }}>
+                                    {ex.task_name || "Đăng nhập tự động"}
+                                  </a>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {ex.case_code && (
+                                  <span className="badge ai" style={{ fontFamily: "ui-monospace, monospace", fontSize: 11 }}>
+                                    {ex.case_code}
+                                  </span>
+                                )}
+                                <a
+                                  href={`/test-cases?case_id=${encodeURIComponent(ex.task_id)}`}
+                                  style={{ fontWeight: 600 }}
+                                >
+                                  {ex.task_name || ex.task_id}
+                                </a>
+                              </>
+                            )}
+                          </div>
+                          {ex.is_login_run && ex.login_target_url && (
+                            <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                              {ex.login_target_url}
+                            </div>
+                          )}
+                          {ex.source?.title && (
+                            <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                              {ex.source.kind === "bug" ? "🐞 Bug:" : "📋 Function:"}{" "}
+                              {ex.source.external_id ? (
+                                <button
+                                  type="button"
+                                  className="sm"
+                                  style={{ border: 0, padding: 0, background: "transparent", color: "var(--brand)", fontSize: 11.5 }}
+                                  onClick={() =>
+                                    setDrawerTask({
+                                      kind: ex.source?.kind === "bug" ? "bug" : "function",
+                                      externalId: ex.source?.external_id || "",
+                                      title: ex.source?.title || "",
+                                      moduleCode: ex.module_code || "",
+                                      url: ex.source?.url || "",
+                                    })
+                                  }
+                                >
+                                  {ex.source.title}
+                                </button>
+                              ) : (
+                                ex.source.title
+                              )}
+                            </div>
+                          )}
+                          {ex.error && (
+                            <div style={{ color: "#dc2626", fontSize: 11.5, marginTop: 2 }}>
+                              {ex.error.slice(0, 120)}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {ex.is_login_run || ex.module_code === "LOGIN" ? (
+                            <span className="badge">Đăng nhập</span>
+                          ) : ex.module_code ? (
+                            <span
+                              className="badge"
+                              style={{ background: getModuleColor(ex.module_code), color: "#fff", border: 0 }}
+                            >
+                              {ex.module_code}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td>{ex.account_name || "—"}</td>
+                        <td>{fmtMmSs(ex.duration_ms)}</td>
+                        <td className="muted" style={{ fontSize: 12 }}>{formatDateBadge(ex.queued_at)}</td>
+                        <td>
+                          <div className="row" style={{ gap: 4 }}>
+                            <button type="button" className="sm" onClick={() => setDetailId(ex.id)}>Kết quả</button>
+                            {(ex.status === "QUEUED" || ex.status === "RUNNING") && (
+                              <button
+                                type="button"
+                                className="sm danger"
+                                onClick={() => void api(`/automation/executions/${ex.id}/cancel`, { method: "POST" }).then(loadAll)}
+                              >
+                                Hủy
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "run" && (
+        <div className="card">
+          {runMsg && (
+            <div className={runMsg.ok ? "notice" : "err"} role={runMsg.ok ? "status" : "alert"} style={{ marginBottom: 12 }}>
+              {runMsg.text}
+            </div>
+          )}
+          <div className="tc-studio-grid">
+            <div>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <strong>1. Chọn Test Case đã có Script · {filteredRunnableTasks.length}</strong>
+                <button
+                  type="button"
+                  className="sm"
+                  onClick={() =>
+                    setSelectedTaskIds((prev) =>
+                      prev.length === filteredRunnableTasks.length ? [] : filteredRunnableTasks.map((t) => t.id),
+                    )
+                  }
+                >
+                  {selectedTaskIds.length === filteredRunnableTasks.length && filteredRunnableTasks.length > 0 ? "Bỏ chọn tất cả" : "Chọn tất cả"}
+                </button>
+              </div>
+              {filteredRunnableTasks.length === 0 ? (
+                <div className="empty" style={{ padding: 20 }}>
+                  Chưa có Test Case nào sẵn sàng chạy trong bộ lọc này. Vào <a href="/test-cases">Kho Test Case</a> để dùng AI sinh &amp; kích hoạt Script!
+                </div>
+              ) : (
+                <div style={{ maxHeight: 380, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
+                  {filteredRunnableTasks.map((t) => {
+                    const checked = selectedTaskIds.includes(t.id);
+                    const focused = focusedTask?.id === t.id;
+                    return (
+                      <div
+                        key={t.id}
+                        className="row"
+                        style={{
+                          gap: 8,
+                          padding: "8px 10px",
+                          border: `1.5px solid ${focused ? "var(--brand)" : "var(--line)"}`,
+                          borderRadius: 8,
+                          background: focused ? "rgba(37,99,235,0.06)" : "var(--panel-alt)",
+                          cursor: "pointer",
+                        }}
+                        onClick={() => setFocusedTaskId(t.id)}
+                      >
+                        <button
+                          type="button"
+                          className={`choice-chip${checked ? " active" : ""}`}
+                          style={{ padding: "3px 9px", fontSize: 11.5 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedTaskIds((prev) =>
+                              checked ? prev.filter((x) => x !== t.id) : [...prev, t.id],
+                            );
+                          }}
+                        >
+                          {checked ? "✓ Chọn" : "+"}
+                        </button>
+                        <div className="grow" style={{ minWidth: 0 }}>
+                          <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                            <strong style={{ fontSize: 11.5, fontFamily: "ui-monospace, monospace", color: "var(--brand)" }}>
+                              {t.case_code || "TC"}
+                            </strong>
+                            <span className="badge">{t.module_code}</span>
+                            <span className="badge ok">✓ Có Script</span>
+                            {t.script_updated_at && (
+                              <span className="muted" style={{ fontSize: 11 }}>
+                                Cập nhật {formatDateBadge(t.script_updated_at)}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontWeight: 600, fontSize: 13, marginTop: 2 }}>{t.name}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <strong>2. Cấu hình tài khoản chạy &amp; Tham số kiểm thử</strong>
+              <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                Bạn có thể chọn bất kỳ tài khoản Staging nào muốn dùng để chạy thử — vai trò gợi ý trên Test Case chỉ mang tính tham khảo.
+              </p>
+
+              <label>Tài khoản Staging</label>
+              <select value={runAccountId} onChange={(e) => setRunAccountId(e.target.value)}>
+                {stagingAccounts.length === 0 && <option value="">Chưa có tài khoản Staging</option>}
+                {stagingAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} · {a.username_ref}{a.role_label ? ` · ${a.role_label}` : ""}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid-2" style={{ gap: 8 }}>
+                <div>
+                  <label>Số lần lặp chạy</label>
+                  <input type="number" min={1} max={50} value={runCount} onChange={(e) => setRunCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))} />
+                </div>
+                {focusedTask?.module_code === "DV5S" && (
+                  <div>
+                    <label>Module đích DV5S</label>
+                    <select value={runTargetMod} onChange={(e) => setRunTargetMod(e.target.value)}>
+                      {DV5S_TARGETS.map((mCode) => (
+                        <option key={mCode} value={mCode}>{mCode}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {focusedTask && (
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
+                  <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                    <strong style={{ fontSize: 12.5 }}>Tham số của {focusedTask.case_code || focusedTask.name}</strong>
+                    <a href={`/test-cases?case_id=${focusedTask.id}`} style={{ fontSize: 12 }}>Mở Studio sửa code ↗</a>
+                  </div>
+                  {focusedTask.required_roles?.length > 0 && (
+                    <div className="muted" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                      Gợi ý vai trò nên test: <b>{focusedTask.required_roles.join(", ")}</b>
+                    </div>
+                  )}
+                  {focusedTask.params.length === 0 ? (
+                    <div className="muted" style={{ fontSize: 12 }}>Script này không có tham số đầu vào.</div>
+                  ) : (
+                    focusedTask.params.map((p) => (
+                      <div key={p.key} style={{ marginBottom: 6 }}>
+                        <label style={{ fontSize: 12 }}>{p.label} · <code>{p.key}</code></label>
+                        <ParamInput
+                          p={p}
+                          value={(paramValues[focusedTask.id] || {})[p.key] ?? p.value}
+                          onChange={(val) =>
+                            setParamValues((prev) => ({
+                              ...prev,
+                              [focusedTask.id]: { ...(prev[focusedTask.id] || {}), [p.key]: val },
+                            }))
+                          }
+                        />
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              <div className="row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={running || stagingAccounts.length === 0 || (selectedTaskIds.length === 0 && !focusedTask)}
+                  onClick={() => void queueSelectedRuns()}
+                >
+                  {running ? "Đang xếp hàng…" : `▶ Thực thi ${selectedTaskIds.length || (focusedTask ? 1 : 0)} kịch bản · ${runCount} lượt`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "schedules" && (
+        <div className="card">
+          <h3 style={{ marginTop: 0, fontSize: 14 }}>Tạo lịch chạy tự động định kỳ</h3>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "end", marginBottom: 14 }}>
+            <div className="grow" style={{ minWidth: 220 }}>
+              <label style={{ marginTop: 0 }}>Test Case</label>
+              <select value={schedTaskId} onChange={(e) => setSchedTaskId(e.target.value)}>
+                {runnableTasks.map((t) => (
+                  <option key={t.id} value={t.id}>[{t.case_code || t.module_code}] {t.name}</option>
+                ))}
+              </select>
+            </div>
+            <div style={{ width: 210 }}>
+              <label style={{ marginTop: 0 }}>Tài khoản Staging</label>
+              <select value={schedAccountId} onChange={(e) => setSchedAccountId(e.target.value)}>
+                {stagingAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name} · {a.username_ref}</option>
+                ))}
+              </select>
+            </div>
+            <div style={{ width: 130 }}>
+              <label style={{ marginTop: 0 }}>Chu kỳ tối thiểu 5 phút</label>
+              <input type="number" min={5} value={schedInterval} onChange={(e) => setSchedInterval(Number(e.target.value) || 60)} />
+            </div>
+            <div style={{ width: 120 }}>
+              <label style={{ marginTop: 0 }}>Module đích</label>
+              <select value={schedTargetMod} onChange={(e) => setSchedTargetMod(e.target.value)}>
+                <option value="">Mặc định</option>
+                {DV5S_TARGETS.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <button type="button" className="primary" disabled={!schedTaskId} onClick={() => void createNewSchedule()}>
+              + Tạo lịch
+            </button>
+          </div>
+          {schedMsg && <div className="err" style={{ marginBottom: 10 }}>{schedMsg}</div>}
+
+          {schedules.length === 0 ? (
+            <div className="empty" style={{ padding: 20 }}>Chưa có lịch chạy định kỳ nào.</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Test Case</th>
+                  <th>Chu kỳ</th>
+                  <th>Lần tới</th>
+                  <th>Trạng thái gần nhất</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {schedules.map((s) => {
+                  const t = tasksMap[s.task_id];
+                  return (
+                    <tr key={s.id}>
+                      <td>
+                        <b>{t?.case_code ? `[${t.case_code}] ` : ""}{t?.name || s.task_id}</b>
+                        {s.target_module && <span className="badge" style={{ marginLeft: 6 }}>{s.target_module}</span>}
+                      </td>
+                      <td>Mỗi {s.interval_minutes} phút</td>
+                      <td>{new Date(s.next_run_at).toLocaleString("vi-VN")}</td>
+                      <td>
+                        <span className={`badge ${s.enabled ? "ok" : "warn"}`}>{s.enabled ? "Đang bật" : "Đã tắt"}</span>
+                        {s.last_status && <span className="muted" style={{ marginLeft: 6 }}>{s.last_status}</span>}
+                      </td>
+                      <td>
+                        <div className="row" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className="sm"
+                            onClick={() => void api(`/automation/schedules/${s.id}`, { method: "PUT", body: { enabled: !s.enabled } }).then(loadAll)}
+                          >
+                            {s.enabled ? "Tắt" : "Bật"}
+                          </button>
+                          <button
+                            type="button"
+                            className="sm danger"
+                            onClick={() => void api(`/automation/schedules/${s.id}`, { method: "DELETE" }).then(loadAll)}
+                          >
+                            Xóa
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {/* Modal nhật ký chạy thời gian thực */}
+      <LiveRunModal
+        executionId={detailId}
+        onClose={() => setDetailId(null)}
+        onOpenStudio={(tid, eid) => router.push(`/test-cases?case_id=${encodeURIComponent(tid)}&fix_exec=${encodeURIComponent(eid)}`)}
+        onFinished={() => void loadAll()}
+      />
+
+      {drawerTask && <TaskDrawer task={drawerTask} onClose={() => setDrawerTask(null)} />}
+    </div>
   );
 }
 
 export default function AutomationPage() {
-  const [tasks, setTasks] = useState<AutoTask[]>([]);
-  const [modulesList, setModulesList] = useState<ModuleDef[]>([]);
-  const [execs, setExecs] = useState<Execution[]>([]);
-  const [stagingAccounts, setStagingAccounts] = useState<Account[]>([]);
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [moduleFilter, setModuleFilter] = useState("");
-  const [flowFilter, setFlowFilter] = useState("");
-  const [modeFilter, setModeFilter] = useState("");
-  const [q, setQ] = useState("");
-  const [error, setError] = useState("");
-  const [execDetail, setExecDetail] = useState<ExecutionDetail | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const params = new URLSearchParams();
-      if (moduleFilter) params.set("module", moduleFilter);
-      params.set("include_shared", "true");
-      if (modeFilter) params.set("automation_mode", modeFilter);
-      const [t, e, envs, accs, sch, mods] = await Promise.all([
-        api<AutoTask[]>(`/automation/tasks?${params.toString()}`),
-        api<Execution[]>("/automation/executions?limit=30"),
-        api<Environment[]>("/environments"),
-        api<Account[]>("/accounts"),
-        api<Schedule[]>("/automation/schedules"),
-        api<{ items: ModuleDef[] }>("/sources/modules"),
-      ]);
-      setTasks(t);
-      setExecs(e);
-      setSchedules(sch);
-      setModulesList(mods.items || []);
-      const staging = new Set(envs.filter((x) => x.type === "STAGING" && x.is_active).map((x) => x.id));
-      setStagingAccounts(accs.filter((a) => staging.has(a.environment_id)));
-      setError("");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Không tải được");
-    }
-  }, [moduleFilter, modeFilter]);
-
-  useEffect(() => {
-    void load();
-    const t = setInterval(() => void load(), 5000);
-    return () => clearInterval(t);
-  }, [load]);
-
-  async function openExecutionDetail(id: string) {
-    try {
-      setExecDetail(await api<ExecutionDetail>(`/automation/executions/${id}`));
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Không tải được chi tiết lần chạy");
-    }
-  }
-
-  const flowOptions = useMemo(() => {
-    return Array.from(new Set(tasks.map((t) => t.flow || t.flow_code).filter(Boolean))).sort();
-  }, [tasks]);
-
-  const filteredTasks = useMemo(() => {
-    const ql = q.trim().toLowerCase();
-    return tasks.filter((t) => {
-      if (flowFilter && (t.flow || t.flow_code) !== flowFilter) return false;
-      if (ql && !`${t.name} ${t.module_code} ${t.flow} ${t.description}`.toLowerCase().includes(ql)) return false;
-      return true;
-    });
-  }, [tasks, flowFilter, q]);
-
-  const groupedByFlow = useMemo(() => {
-    const map = new Map<string, AutoTask[]>();
-    for (const t of filteredTasks) {
-      const g = t.flow || t.flow_code || "Chung";
-      const arr = map.get(g) || [];
-      arr.push(t);
-      map.set(g, arr);
-    }
-    return Array.from(map.entries());
-  }, [filteredTasks]);
-
-  const counts = useMemo(() => {
-    let auto = 0, semi = 0, manual = 0;
-    for (const t of filteredTasks) {
-      const m = t.automation_mode || "AUTO";
-      if (m === "MANUAL") manual++;
-      else if (m === "SEMI_AUTO") semi++;
-      else auto++;
-    }
-    return { auto, semi, manual };
-  }, [filteredTasks]);
-
-  const names = Object.fromEntries(tasks.map((t) => [t.id, t.name]));
-
   return (
-    <>
-      <div className="page-head">
-        <div>
-          <h2>Tác vụ tự động &amp; Danh mục kiểm thử theo Module</h2>
-          <div className="muted">
-            Quản lý trọn vẹn tác vụ <strong>Tự động / Bán tự động / Thủ công</strong> theo từng Module, dán code <code>playwright codegen</code>, chỉnh sửa code có tô màu tham số và chạy trực tiếp trên Staging.
-          </div>
-        </div>
-      </div>
-
-      {error && <div className="err" role="alert" style={{ marginBottom: 10 }}>{error}</div>}
-      {stagingAccounts.length === 0 && (
-        <div className="notice" style={{ marginBottom: 10 }}>
-          Chưa có tài khoản nào trong môi trường loại STAGING. Vào &quot;Môi trường &amp; Tài khoản&quot; để thêm tài khoản trước khi bấm chạy thử.
-        </div>
-      )}
-
-      {(moduleFilter === "MAINT" || moduleFilter === "SCM" || moduleFilter === "IOT" || moduleFilter === "DV5S") && (
-        <div className="notice" style={{ marginBottom: 10 }}>
-          Cụm <strong>DV5S</strong> dùng chung giao diện cho <code>MAINT</code>, <code>SCM</code>, <code>IOT</code> — hệ thống tự hiển thị các tác vụ dùng chung kèm nút chọn Module đích khi chạy.
-        </div>
-      )}
-
-      {/* Bộ lọc Module / Flow / Phân loại */}
-      <div className="card" style={{ padding: "10px 14px", marginBottom: 12 }}>
-        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-          <select aria-label="Module" value={moduleFilter} onChange={(e) => { setModuleFilter(e.target.value); setFlowFilter(""); }} style={{ width: 210 }}>
-            <option value="">Mọi module</option>
-            <option value="DV5S">DV5S (Cụm dùng chung)</option>
-            {modulesList.map((m) => (
-              <option key={m.code} value={m.code}>{m.code}{m.name && m.name !== m.code ? ` — ${m.name}` : ""}</option>
-            ))}
-          </select>
-          <select aria-label="Luồng nghiệp vụ" value={flowFilter} onChange={(e) => setFlowFilter(e.target.value)} style={{ width: 190 }}>
-            <option value="">Mọi luồng (Flow)</option>
-            {flowOptions.map((f) => <option key={f} value={f}>{f}</option>)}
-          </select>
-          <select aria-label="Phân loại" value={modeFilter} onChange={(e) => setModeFilter(e.target.value)} style={{ width: 170 }}>
-            <option value="">Mọi phân loại</option>
-            <option value="AUTO">🟢 Tự động</option>
-            <option value="SEMI_AUTO">🟡 Bán tự động</option>
-            <option value="MANUAL">⚪ Thủ công</option>
-          </select>
-          <input className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm tên tác vụ, luồng, mô tả..." />
-          <span className="muted" style={{ fontSize: 12 }}>
-            {filteredTasks.length} tác vụ (🟢 {counts.auto} · 🟡 {counts.semi} · ⚪ {counts.manual})
-          </span>
-        </div>
-      </div>
-
-      <CodegenPanel modules={modulesList} defaultModule={moduleFilter} onCreated={() => void load()} />
-
-      {groupedByFlow.map(([flowName, items]) => (
-        <section key={flowName} style={{ marginTop: 14 }}>
-          <h3 style={{ fontSize: 14, marginBottom: 6, color: "var(--muted)" }}>
-            📂 Luồng: {flowName} ({items.length})
-          </h3>
-          {items.map((t) => (
-            <TaskCard key={t.id} t={t} schedules={schedules} accounts={stagingAccounts} currentModule={moduleFilter} onChange={() => void load()} />
-          ))}
-        </section>
-      ))}
-      {filteredTasks.length === 0 && <div className="muted" style={{ marginTop: 12 }}>Chưa có tác vụ nào khớp bộ lọc.</div>}
-
-      <h3 style={{ marginTop: 20 }}>Lần chạy gần đây</h3>
-      <div className="card" style={{ overflowX: "auto" }}>
-        <table>
-          <thead>
-            <tr>
-              <th>Tác vụ</th>
-              <th>Module chạy</th>
-              <th>Trạng thái</th>
-              <th>Lần thử</th>
-              <th>Thời gian</th>
-              <th>Lỗi</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {execs.map((e) => (
-              <tr key={e.id}>
-                <td>{names[e.task_id] ?? e.task_id.slice(0, 8)}</td>
-                <td>{e.target_module || "—"}</td>
-                <td>
-                  <span className={`badge ${e.status === "PASSED" ? "ok" : e.status === "FAILED" ? "bad" : "warn"}`}>
-                    {ESTATUS[e.status] || e.status}
-                  </span>
-                </td>
-                <td>{e.attempt}</td>
-                <td className="muted">{e.duration_ms != null ? `${(e.duration_ms / 1000).toFixed(1)} s` : "—"}</td>
-                <td className="muted">{e.error}</td>
-                <td className="row" style={{ gap: 6 }}>
-                  <button type="button" className="sm" onClick={() => void openExecutionDetail(e.id)}>Xem chi tiết</button>
-                  {["QUEUED", "CLAIMED", "RUNNING"].includes(e.status) && (
-                    <button type="button" className="sm danger" onClick={() => void api(`/automation/executions/${e.id}/cancel`, { method: "POST" }).then(load)}>
-                      Hủy
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Execution Detail Modal */}
-      {execDetail && (
-        <div className="modal-backdrop" onClick={() => setExecDetail(null)} role="dialog" aria-modal="true" aria-label="Chi tiết lần chạy">
-          <div className="modal-box" style={{ maxWidth: 820, width: "94vw", maxHeight: "88vh" }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <strong>Chi tiết lần chạy · {ESTATUS[execDetail.status] || execDetail.status}</strong>
-              <button type="button" className="sm" onClick={() => setExecDetail(null)}>Đóng ✕</button>
-            </div>
-            <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {execDetail.error && <div className="err">{execDetail.error}</div>}
-              <div>
-                <strong>Các bước ({execDetail.steps.length})</strong>
-                {execDetail.steps.length === 0 ? (
-                  <div className="muted">Chưa ghi nhận bước nào.</div>
-                ) : (
-                  <ul className="bh-logs">
-                    {execDetail.steps.map((s, i) => (
-                      <li key={i}>
-                        <span className={`badge ${s.status === "PASS" ? "ok" : "bad"}`}>{s.status}</span>{" "}
-                        <strong>{s.name}</strong> <span className="muted">({s.ms} ms)</span>
-                        {s.error && <div className="err">{s.error}</div>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {execDetail.artifacts.length > 0 && (
-                <div>
-                  <strong>Ảnh &amp; Bằng chứng lỗi ({execDetail.artifacts.length})</strong>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
-                    {execDetail.artifacts.map((a) => (
-                      <div key={a.id} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 8 }}>
-                        <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-                          <span className="badge">{a.kind}</span>
-                          <a className="btn sm" href={`/api/v1/files/${a.file_id}/download?inline=true`} target="_blank" rel="noopener noreferrer">
-                            Mở / Tải xuống ↗
-                          </a>
-                        </div>
-                        {a.kind === "screenshot" && (
-                          /* eslint-disable-next-line @next/next/no-img-element */
-                          <img src={`/api/v1/files/${a.file_id}/download?inline=true`} alt="Ảnh lỗi" style={{ maxWidth: "100%", borderRadius: 6 }} />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <strong>Runner Log ({execDetail.log.length})</strong>
-                <pre style={{ maxHeight: 220, overflow: "auto", fontSize: 12, background: "#0f172a", color: "#e2e8f0", padding: 10, borderRadius: 8 }}>
-                  {execDetail.log.join("\n") || "(trống)"}
-                </pre>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
+    <Suspense fallback={<div className="muted" style={{ padding: 24 }}>Đang tải báo cáo Automation…</div>}>
+      <AutomationContent />
+    </Suspense>
   );
 }

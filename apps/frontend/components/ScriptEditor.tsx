@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { TaskParam } from "@/lib/api";
 
 type ParamUsage = {
@@ -17,6 +17,12 @@ type AdjustableLiteral = {
   value: string;
   rawMatch: string;
   suggestedKey: string;
+};
+
+type HistorySnap = {
+  value: string;
+  selStart: number;
+  selEnd: number;
 };
 
 type ScriptEditorProps = {
@@ -64,14 +70,14 @@ function highlightLineHtml(line: string): string {
     if (m.index > last) out += escapeHtml(line.slice(last, m.index));
     const tok = m[0];
     if (m[1]) {
-      out += `<span class="se-tok-comment">${escapeHtml(tok)}</span>`;
+      const isStepComment = /^\s*\/\/\s*(?:Bước|Step|Kỳ vọng|Expected|Dữ liệu|Test Case|Nguồn gốc)\b/i.test(tok);
+      out += `<span class="${isStepComment ? "se-tok-step-comment" : "se-tok-comment"}">${escapeHtml(tok)}</span>`;
     } else if (m[2]) {
       out += `<span class="se-tok-param">${escapeHtml(tok)}</span>`;
     } else if (m[5]) {
       out += `<span class="se-tok-kw">${escapeHtml(tok)}</span>`;
     } else if (m[6]) {
-      // Tô xanh các chuỗi nội dung / lựa chọn có thể đổi trong fill/name/option
-      out += `<span class="se-tok-val">${escapeHtml(tok)}</span>`;
+      out += `<span class="se-tok-str">${escapeHtml(tok)}</span>`;
     } else {
       out += escapeHtml(tok);
     }
@@ -87,15 +93,111 @@ export function ScriptEditor({
   onChangeScript,
   onChangeParams,
   readOnly = false,
-  minHeight = 280,
+  minHeight = 340,
 }: ScriptEditorProps) {
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const preRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
+
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const [newParamKey, setNewParamKey] = useState("");
   const [newParamVal, setNewParamVal] = useState("");
-  const [showLiterals, setShowLiterals] = useState(true);
+  const [showLiterals, setShowLiterals] = useState(false);
+  const [showParamDetails, setShowParamDetails] = useState(false);
+
+  // Undo / Redo stack chuẩn cho Controlled Textarea (hỗ trợ Ctrl+Z / Ctrl+Y)
+  const historyRef = useRef<HistorySnap[]>([{ value: script || "", selStart: 0, selEnd: 0 }]);
+  const histIdxRef = useRef(0);
+  const internalEditRef = useRef(false);
+
+  useEffect(() => {
+    if (internalEditRef.current) {
+      internalEditRef.current = false;
+      return;
+    }
+    const cur = historyRef.current[histIdxRef.current]?.value ?? "";
+    if ((script || "") !== cur) {
+      const sliced = historyRef.current.slice(0, histIdxRef.current + 1);
+      sliced.push({ value: script || "", selStart: 0, selEnd: 0 });
+      if (sliced.length > 100) sliced.shift();
+      historyRef.current = sliced;
+      histIdxRef.current = sliced.length - 1;
+    }
+  }, [script]);
+
+  function commitScriptChange(next: string, nextStart?: number, nextEnd?: number) {
+    const start = nextStart ?? taRef.current?.selectionStart ?? next.length;
+    const end = nextEnd ?? taRef.current?.selectionEnd ?? start;
+    const base = historyRef.current.slice(0, histIdxRef.current + 1);
+    if (base[base.length - 1]?.value !== next) {
+      base.push({ value: next, selStart: start, selEnd: end });
+      if (base.length > 100) base.shift();
+      historyRef.current = base;
+      histIdxRef.current = base.length - 1;
+    }
+    internalEditRef.current = true;
+    onChangeScript(next);
+  }
+
+  function undoScript() {
+    if (readOnly || histIdxRef.current <= 0) return;
+    histIdxRef.current -= 1;
+    const snap = historyRef.current[histIdxRef.current];
+    if (!snap) return;
+    internalEditRef.current = true;
+    onChangeScript(snap.value);
+    requestAnimationFrame(() => {
+      if (taRef.current) {
+        taRef.current.focus();
+        taRef.current.setSelectionRange(snap.selStart, snap.selEnd);
+      }
+    });
+  }
+
+  function redoScript() {
+    if (readOnly || histIdxRef.current >= historyRef.current.length - 1) return;
+    histIdxRef.current += 1;
+    const snap = historyRef.current[histIdxRef.current];
+    if (!snap) return;
+    internalEditRef.current = true;
+    onChangeScript(snap.value);
+    requestAnimationFrame(() => {
+      if (taRef.current) {
+        taRef.current.focus();
+        taRef.current.setSelectionRange(snap.selStart, snap.selEnd);
+      }
+    });
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (readOnly) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undoScript();
+        return;
+      }
+      if ((k === "z" && e.shiftKey) || k === "y") {
+        e.preventDefault();
+        redoScript();
+        return;
+      }
+    }
+    if (e.key === "Tab" && taRef.current) {
+      e.preventDefault();
+      const s = taRef.current.selectionStart;
+      const en = taRef.current.selectionEnd;
+      const next = (script || "").slice(0, s) + "  " + (script || "").slice(en);
+      commitScriptChange(next, s + 2, s + 2);
+      requestAnimationFrame(() => {
+        if (taRef.current) {
+          taRef.current.setSelectionRange(s + 2, s + 2);
+        }
+      });
+    }
+  }
 
   const lines = useMemo(() => (script || "").split("\n"), [script]);
 
@@ -108,7 +210,7 @@ export function ScriptEditor({
       .join("");
   }, [lines, activeLine]);
 
-  // Quét vị trí các parameter và biến đổi có thể chỉnh sửa trong code
+  // Quét vị trí các tham số thực sự & chuỗi nhập liệu có thể tham số hóa
   const { usages, literals } = useMemo(() => {
     const map = new Map<string, { lines: number[]; kind: "param" | "prefix" }>();
     const lits: AdjustableLiteral[] = [];
@@ -131,7 +233,6 @@ export function ScriptEditor({
         if (!entry.lines.includes(ln)) entry.lines.push(ln);
         map.set("testPrefix", entry);
       }
-      // Tìm các chuỗi giá trị/lựa chọn cứng (.fill('...'), .selectOption('...'), name: '...') chưa tham số hóa
       if (!/ctx\.val\(/.test(line)) {
         const fillRe = /\.(fill|selectOption)\(\s*(['"])([^'"\\]*(?:\\.[^'"\\]*)*)\2\s*\)/g;
         let fm: RegExpExecArray | null;
@@ -193,7 +294,6 @@ export function ScriptEditor({
     const targetTop = Math.max(0, (lineNo - 3) * lineHeight);
     taRef.current.scrollTop = targetTop;
     syncScroll();
-    // Đưa con trỏ tới đầu dòng tương ứng
     const pos = lines.slice(0, lineNo - 1).reduce((acc, l) => acc + l.length + 1, 0);
     taRef.current.focus();
     taRef.current.setSelectionRange(pos, pos + (lines[lineNo - 1]?.length ?? 0));
@@ -220,9 +320,9 @@ export function ScriptEditor({
       const start = taRef.current.selectionStart;
       const end = taRef.current.selectionEnd;
       const next = script.slice(0, start) + snippet + script.slice(end);
-      onChangeScript(next);
+      commitScriptChange(next, start + snippet.length, start + snippet.length);
     } else {
-      onChangeScript(script + snippet);
+      commitScriptChange(script + snippet);
     }
     setNewParamKey("");
     setNewParamVal("");
@@ -243,7 +343,7 @@ export function ScriptEditor({
         `.${lit.method}(${lit.quote}${nextVal}${lit.quote})`,
       );
     }
-    onChangeScript(nextLines.join("\n"));
+    commitScriptChange(nextLines.join("\n"));
   }
 
   function parameterizeLiteral(lit: AdjustableLiteral) {
@@ -260,7 +360,7 @@ export function ScriptEditor({
       lit.rawMatch,
       `.${lit.method}(ctx.val('${key}', ${JSON.stringify(lit.value)}))`,
     );
-    onChangeScript(nextLines.join("\n"));
+    commitScriptChange(nextLines.join("\n"));
     jumpToLine(lit.line);
   }
 
@@ -268,16 +368,27 @@ export function ScriptEditor({
 
   return (
     <div className="se-wrap">
-      {/* Thanh vị trí tham số & giá trị có thể điều chỉnh nhanh */}
+      {/* 1 thanh Tham số gọn gàng duy nhất */}
       <div className="se-param-bar">
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <strong style={{ fontSize: 12.5 }}>
-            🎯 Vị trí Tham số trong code ({usages.length}) &amp; Chú thích màu sắc
+            🎯 Tham số biến thiên · {usages.length} mục
           </strong>
-          <div className="se-legend">
-            <span className="se-leg-item"><i className="se-dot param" /> Tham số (`ctx.val`, `ctx.params`)</span>
-            <span className="se-leg-item"><i className="se-dot val" /> Nội dung / Lựa chọn đổi được</span>
-            <span className="se-leg-item"><i className="se-dot kw" /> Lệnh Playwright</span>
+          <div className="row" style={{ gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <div className="se-legend">
+              <span className="se-leg-item"><i className="se-dot param" /> Tham số đổi được</span>
+              <span className="se-leg-item"><i className="se-dot kw" /> Lệnh Playwright</span>
+            </div>
+            {!readOnly && onChangeParams && (
+              <button
+                type="button"
+                className="sm"
+                style={{ fontSize: 11.5, padding: "2px 8px" }}
+                onClick={() => setShowParamDetails((v) => !v)}
+              >
+                {showParamDetails ? "Thu gọn cấu hình tham số" : "Cấu hình chi tiết tham số"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -293,12 +404,12 @@ export function ScriptEditor({
                     className="se-chip-loc"
                     onClick={() => u.lines[0] && jumpToLine(u.lines[0])}
                     disabled={u.lines.length === 0}
-                    title={u.lines.length ? `Nhấn để nhảy tới dòng ${u.lines.join(", ")}` : "Chưa dùng trong script"}
+                    title={u.lines.length ? `Nhảy tới dòng ${u.lines.join(", ")}` : "Chưa dùng trong script"}
                   >
                     <span className="se-dot param" />
                     <code>{isPrefix ? "ctx.testPrefix" : u.key}</code>
                     <span className="se-line-tag">
-                      {u.lines.length ? `Dòng ${u.lines.join(",")}` : "Chưa gắn vào code"}
+                      {u.lines.length ? `Dòng ${u.lines.join(",")}` : "Chưa gắn"}
                     </span>
                   </button>
                   {!isPrefix && onChangeParams && !readOnly && (
@@ -318,7 +429,7 @@ export function ScriptEditor({
                         value={p?.value ?? ""}
                         onChange={(e) => updateParamValue(u.key, e.target.value)}
                         placeholder="Giá trị mặc định…"
-                        style={{ width: 140, padding: "2px 6px", fontSize: 12 }}
+                        style={{ width: 150, padding: "2px 6px", fontSize: 12 }}
                         aria-label={`Giá trị tham số ${u.key}`}
                       />
                     )
@@ -329,19 +440,74 @@ export function ScriptEditor({
           </div>
         ) : (
           <div className="muted" style={{ fontSize: 12 }}>
-            Chưa có tham số <code>ctx.val(...)</code> nào trong code. Bạn có thể tham số hóa trực tiếp các dòng nội dung xanh bên dưới hoặc thêm tham số mới.
+            Chưa có tham số <code>ctx.val</code> nào trong code.
+          </div>
+        )}
+
+        {showParamDetails && !readOnly && onChangeParams && params.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+            {params.map((p, idx) => (
+              <div
+                key={idx}
+                className="row"
+                style={{ gap: 6, flexWrap: "wrap", padding: "6px 8px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--panel)" }}
+              >
+                <input
+                  value={p.key}
+                  onChange={(e) => onChangeParams(params.map((x, j) => (j === idx ? { ...x, key: e.target.value } : x)))}
+                  placeholder="Khóa biến"
+                  style={{ width: 120, fontSize: 12, fontFamily: "ui-monospace, monospace" }}
+                />
+                <input
+                  value={p.label}
+                  onChange={(e) => onChangeParams(params.map((x, j) => (j === idx ? { ...x, label: e.target.value } : x)))}
+                  placeholder="Nhãn hiển thị"
+                  style={{ width: 140, fontSize: 12 }}
+                />
+                <select
+                  value={p.type}
+                  onChange={(e) => onChangeParams(params.map((x, j) => (j === idx ? { ...x, type: e.target.value } : x)))}
+                  style={{ width: 110, fontSize: 12 }}
+                >
+                  <option value="text">Văn bản</option>
+                  <option value="select">Lựa chọn</option>
+                  <option value="number">Số</option>
+                  <option value="date">Ngày</option>
+                  <option value="multiline">Nhiều dòng</option>
+                  <option value="list">Danh sách</option>
+                </select>
+                {p.type === "select" && (
+                  <input
+                    className="grow"
+                    value={(p.options || []).join(", ")}
+                    onChange={(e) =>
+                      onChangeParams(
+                        params.map((x, j) =>
+                          j === idx
+                            ? { ...x, options: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) }
+                            : x,
+                        ),
+                      )
+                    }
+                    placeholder="Các lựa chọn cách nhau dấu phẩy"
+                    style={{ minWidth: 160, fontSize: 12 }}
+                  />
+                )}
+                <button type="button" className="sm danger" onClick={() => onChangeParams(params.filter((_, j) => j !== idx))}>✕</button>
+              </div>
+            ))}
           </div>
         )}
 
         {literals.length > 0 && !readOnly && (
-          <div style={{ marginTop: 6 }}>
+          <div style={{ marginTop: 2 }}>
             <button
               type="button"
               className="sm"
               style={{ fontSize: 11.5, padding: "2px 8px" }}
               onClick={() => setShowLiterals((s) => !s)}
             >
-              {showLiterals ? "▾ Ẩn" : "▸ Hiện"} các nội dung / lựa chọn có thể sửa nhanh trong code ({literals.length})
+              {showLiterals ? "▾ Ẩn" : "▸ Tách thêm"} chuỗi nhập liệu thành tham số · {literals.length}
             </button>
             {showLiterals && (
               <div className="se-lit-list">
@@ -353,13 +519,12 @@ export function ScriptEditor({
                       style={{ padding: "1px 6px", fontSize: 11 }}
                       onClick={() => jumpToLine(lit.line)}
                     >
-                      Dòng {lit.line} ({lit.method})
+                      Dòng {lit.line} · {lit.method}
                     </button>
                     <input
                       value={lit.value}
                       onChange={(e) => replaceLiteralValue(lit, e.target.value)}
                       style={{ width: 190, padding: "2px 6px", fontSize: 12 }}
-                      title="Sửa trực tiếp nội dung / lựa chọn ở dòng này"
                     />
                     {lit.method !== "option" && onChangeParams && (
                       <button
@@ -367,7 +532,6 @@ export function ScriptEditor({
                         className="sm"
                         style={{ padding: "2px 8px", fontSize: 11 }}
                         onClick={() => parameterizeLiteral(lit)}
-                        title="Biến giá trị cứng này thành tham số ctx.val(...) để chỉnh khi chạy"
                       >
                         Biến thành tham số
                       </button>
@@ -380,39 +544,61 @@ export function ScriptEditor({
         )}
 
         {!readOnly && (
-          <div className="row" style={{ marginTop: 6, gap: 6, flexWrap: "wrap" }}>
-            <input
-              value={newParamKey}
-              onChange={(e) => setNewParamKey(e.target.value)}
-              placeholder="Tên tham số mới (vd: ten_phieu)"
-              style={{ width: 190, padding: "4px 8px", fontSize: 12 }}
-            />
-            <input
-              value={newParamVal}
-              onChange={(e) => setNewParamVal(e.target.value)}
-              placeholder="Giá trị mặc định"
-              style={{ width: 170, padding: "4px 8px", fontSize: 12 }}
-            />
-            <button type="button" className="sm" onClick={insertParamSnippet}>
-              + Thêm tham số &amp; chèn vào code
-            </button>
-            <button
-              type="button"
-              className="sm"
-              onClick={() => {
-                onChangeScript(
-                  (script ? script.trimEnd() + "\n" : "") +
-                    "await step('Bước kiểm tra bổ sung', async () => {\n  assert(Boolean(page.url()), 'Kiểm tra điều kiện mong đợi');\n});\n",
-                );
-              }}
-            >
-              + Thêm khung step()
-            </button>
+          <div className="row" style={{ marginTop: 4, gap: 6, flexWrap: "wrap", justifyContent: "space-between" }}>
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              <input
+                value={newParamKey}
+                onChange={(e) => setNewParamKey(e.target.value)}
+                placeholder="Tên tham số mới"
+                style={{ width: 155, padding: "4px 8px", fontSize: 12 }}
+              />
+              <input
+                value={newParamVal}
+                onChange={(e) => setNewParamVal(e.target.value)}
+                placeholder="Giá trị mặc định"
+                style={{ width: 155, padding: "4px 8px", fontSize: 12 }}
+              />
+              <button type="button" className="sm" onClick={insertParamSnippet}>
+                + Chèn tham số
+              </button>
+              <button
+                type="button"
+                className="sm"
+                onClick={() => {
+                  const addon =
+                    (script ? script.trimEnd() + "\n\n" : "") +
+                    "// Bước bổ sung\nawait step('Bước kiểm tra bổ sung', async () => {\n  assert(Boolean(page.url()), 'Kiểm tra điều kiện mong đợi');\n});\n";
+                  commitScriptChange(addon);
+                }}
+              >
+                + Thêm bước code
+              </button>
+            </div>
+            <div className="row" style={{ gap: 4 }}>
+              <button
+                type="button"
+                className="sm"
+                onClick={undoScript}
+                disabled={histIdxRef.current <= 0}
+                title="Hoàn tác Ctrl+Z"
+              >
+                ↶ Hoàn tác
+              </button>
+              <button
+                type="button"
+                className="sm"
+                onClick={redoScript}
+                disabled={histIdxRef.current >= historyRef.current.length - 1}
+                title="Làm lại Ctrl+Y"
+              >
+                ↷ Làm lại
+              </button>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Trình soạn thảo code có đánh số dòng & tô màu trực tiếp */}
+      {/* Trình soạn thảo code có đánh số dòng & tương phản cao cả Sáng/Tối */}
       <div className="se-editor-box" style={{ minHeight }}>
         <div className="se-gutter" ref={gutterRef} aria-hidden="true">
           {lines.map((_, i) => (
@@ -426,7 +612,6 @@ export function ScriptEditor({
             ref={preRef}
             className="se-highlight"
             aria-hidden="true"
-            // Escape HTML đã xử lý qua escapeHtml() cho mọi token và chuỗi người dùng
             dangerouslySetInnerHTML={{ __html: highlightedHtml }}
           />
           <textarea
@@ -439,7 +624,8 @@ export function ScriptEditor({
             autoComplete="off"
             autoCorrect="off"
             onScroll={syncScroll}
-            onChange={(e) => onChangeScript(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onChange={(e) => commitScriptChange(e.target.value, e.target.selectionStart, e.target.selectionEnd)}
             onClick={() => {
               if (!taRef.current) return;
               const upToCaret = script.slice(0, taRef.current.selectionStart);

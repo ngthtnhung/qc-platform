@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, type Account, type Environment } from "@/lib/api";
+import { LiveRunModal } from "@/components/LiveRunModal";
 
 const TYPES = ["STAGING", "PRODUCTION_TEST", "PRODUCTION", "TASK_SYSTEM"] as const;
 
@@ -63,6 +64,12 @@ export default function EnvironmentsPage() {
   const [accForm, setAccForm] = useState<AccFormState>(EMPTY_ACC);
   const [accError, setAccError] = useState("");
   const [accSaving, setAccSaving] = useState(false);
+
+  // Thực thi đăng nhập tự động
+  const [selectedUrlByAcc, setSelectedUrlByAcc] = useState<Record<string, string>>({});
+  const [keepBrowserOpen, setKeepBrowserOpen] = useState(false);
+  const [launchingAccId, setLaunchingAccId] = useState<string | null>(null);
+  const [liveExecId, setLiveExecId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -221,6 +228,22 @@ export default function EnvironmentsPage() {
     }
   }
 
+  async function launchAccount(a: Account, targetUrl: string) {
+    setError("");
+    setLaunchingAccId(a.id);
+    try {
+      const res = await api<{ execution_id: string }>(`/accounts/${a.id}/launch`, {
+        method: "POST",
+        body: { target_url: targetUrl, keep_open: keepBrowserOpen },
+      });
+      setLiveExecId(res.execution_id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Không khởi chạy đăng nhập tự động được");
+    } finally {
+      setLaunchingAccId(null);
+    }
+  }
+
   return (
     <>
       <div className="page-head">
@@ -230,9 +253,19 @@ export default function EnvironmentsPage() {
             Mật khẩu chỉ ghi, không bao giờ hiển thị lại; chỉ Staging và Production OrgID DEMO được lưu mật khẩu. Production không cho phép ghi tự động.
           </p>
         </div>
-        <button type="button" className="primary" onClick={openAddEnv}>
-          + Thêm môi trường
-        </button>
+        <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`choice-chip${keepBrowserOpen ? " active" : ""}`}
+            onClick={() => setKeepBrowserOpen((v) => !v)}
+            title="Nếu đã bật start-host-runner.cmd trên Windows, giữ cửa sổ Chrome mở sau khi đăng nhập"
+          >
+            {keepBrowserOpen ? "✓ Giữ Chrome mở trên Windows" : "Giữ Chrome mở sau khi đăng nhập"}
+          </button>
+          <button type="button" className="primary" onClick={openAddEnv}>
+            + Thêm môi trường
+          </button>
+        </div>
       </div>
 
       {error && <div className="err" role="alert">{error}</div>}
@@ -263,15 +296,22 @@ export default function EnvironmentsPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Tài khoản</th>
+                    <th>Tài khoản &amp; Liên kết đăng nhập</th>
                     <th>Mật khẩu</th>
                     <th>Cập nhật mật khẩu</th>
-                    <th style={{ width: 130, textAlign: "right" }}>Thao tác</th>
+                    <th style={{ width: 220 }}>Thực thi đăng nhập</th>
+                    <th style={{ width: 120, textAlign: "right" }}>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
                   {envAccounts.map((a) => {
                     const urls = (a.routes || []).filter((r) => r && r.url);
+                    const urlOptions = [
+                      ...(e.base_url ? [{ label: `Trang chủ ${e.name}`, url: e.base_url }] : []),
+                      ...urls.map((r, i) => ({ label: r.label || `Liên kết ${i + 1}`, url: r.url })),
+                    ];
+                    const chosenUrl = selectedUrlByAcc[a.id] || a.default_route || urlOptions[0]?.url || e.base_url;
+                    const canRunLogin = (e.type === "STAGING" || e.type === "PRODUCTION_TEST") && a.has_secret && Boolean(chosenUrl);
                     return (
                     <tr key={a.id}>
                       <td>
@@ -308,6 +348,37 @@ export default function EnvironmentsPage() {
                           <SecretForm account={a} onSaved={() => void load()} />
                         ) : (
                           <span className="muted">Không lưu mật khẩu</span>
+                        )}
+                      </td>
+                      <td>
+                        {(e.type === "STAGING" || e.type === "PRODUCTION_TEST") ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                            {urlOptions.length > 0 && (
+                              <select
+                                aria-label={`Chọn link đăng nhập cho ${a.name}`}
+                                value={chosenUrl}
+                                onChange={(ev) => setSelectedUrlByAcc((prev) => ({ ...prev, [a.id]: ev.target.value }))}
+                                style={{ fontSize: 12, padding: "4px 6px" }}
+                              >
+                                {urlOptions.map((u, idx) => (
+                                  <option key={`${u.url}-${idx}`} value={u.url}>
+                                    {u.label} — {u.url}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              className="sm primary"
+                              disabled={!canRunLogin || launchingAccId === a.id}
+                              title={!a.has_secret ? "Cần nhập và lưu mật khẩu trước khi thực thi đăng nhập" : `Tự động đăng nhập vào ${chosenUrl}`}
+                              onClick={() => void launchAccount(a, chosenUrl)}
+                            >
+                              {launchingAccId === a.id ? "Đang gửi..." : "▶ Thực thi đăng nhập"}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="muted" style={{ fontSize: 12 }}>Môi trường không hỗ trợ chạy auto</span>
                         )}
                       </td>
                       <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
@@ -509,6 +580,8 @@ export default function EnvironmentsPage() {
           </div>
         </div>
       )}
+
+      <LiveRunModal executionId={liveExecId} onClose={() => setLiveExecId(null)} />
     </>
   );
 }

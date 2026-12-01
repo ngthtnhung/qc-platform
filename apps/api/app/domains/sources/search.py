@@ -213,12 +213,14 @@ def coverage(session: Session) -> dict[str, dict]:
 
 def _search_completed_bugs(session: Session, keywords: list[Keyword], *, module: str = "", limit: int = 5) -> list[dict]:
     """Tìm các Bug cũ đã hoàn thành (status=4) trong cùng module để làm nguồn tham khảo."""
+    from app.domains.bugs.service import expand_module_codes
+
     if not keywords:
         return []
-    mod_up = (module or "").strip().upper()
+    mod_codes = expand_module_codes(module)
     stmt = select(Bug).where(Bug.status == 4)
-    if mod_up:
-        stmt = stmt.where(func.upper(Bug.module_code) == mod_up)
+    if mod_codes:
+        stmt = stmt.where(func.upper(Bug.module_code).in_(mod_codes))
     cond = or_(*[Bug.title_fold.like(f"%{like_escape(k.term)}%", escape="\\") for k in keywords[:25]])
     bugs = session.scalars(stmt.where(cond).order_by(Bug.created_at_ext.desc().nullslast()).limit(300)).all()
     if not bugs:
@@ -286,17 +288,20 @@ def lookup(session: Session, description: str, *, kinds: list[str] | None = None
     cov = coverage(session)
     total = session.scalar(select(func.count()).select_from(base.subquery())) or 0 if doc_kinds else 0
 
-    mod_fold = fold(module) if module else ""
-    mod_up = (module or "").strip().upper()
+    from app.domains.bugs.service import expand_module_codes
+
+    mod_codes = expand_module_codes(module)
+    mod_folds = {fold(m) for m in mod_codes if m}
+    mod_up = ", ".join(mod_codes)
 
     # Nếu đã chọn module, kiểm tra xem module này có nguồn nào hay không
     module_has_sources = True
-    if mod_fold:
+    if mod_folds:
         has_doc = False
         if doc_kinds:
             for src in session.scalars(select(Source).where(Source.status == "active", Source.kind.in_(doc_kinds))):
                 sm = fold(str((src.meta or {}).get("module") or ""))
-                if sm == mod_fold:
+                if sm in mod_folds:
                     has_doc = True
                     break
             if not has_doc and "task_function" in doc_kinds:
@@ -304,12 +309,12 @@ def lookup(session: Session, description: str, *, kinds: list[str] | None = None
                     select(func.count(SourcePassage.id))
                     .join(SourceVersion, SourceVersion.id == SourcePassage.source_version_id)
                     .join(Source, Source.id == SourceVersion.source_id)
-                    .where(Source.kind == "task_function", Source.status == "active", SourcePassage.is_current.is_(True), func.upper(SourcePassage.heading_path) == mod_up)
+                    .where(Source.kind == "task_function", Source.status == "active", SourcePassage.is_current.is_(True), func.upper(SourcePassage.heading_path).in_(mod_codes))
                 ) or 0
                 has_doc = tf_cnt > 0
         has_bug = False
         if want_completed_bugs:
-            has_bug = bool(session.scalar(select(Bug.id).where(Bug.status == 4, func.upper(Bug.module_code) == mod_up).limit(1)))
+            has_bug = bool(session.scalar(select(Bug.id).where(Bug.status == 4, func.upper(Bug.module_code).in_(mod_codes)).limit(1)))
         module_has_sources = has_doc or has_bug
         if not module_has_sources:
             return {
@@ -351,15 +356,15 @@ def lookup(session: Session, description: str, *, kinds: list[str] | None = None
 
             scored: list[tuple[float, SourcePassage, Source, SourceVersion, list[Keyword]]] = []
             for p, src, ver in rows:
-                if mod_fold:
+                if mod_folds:
                     src_mod = fold(str((src.meta or {}).get("module") or ""))
                     if src_mod:
-                        if src_mod != mod_fold:
+                        if src_mod not in mod_folds:
                             continue
                     else:
                         loc_mod = fold(str((p.locator or {}).get("module") or p.heading_path or ""))
                         if loc_mod:
-                            if loc_mod != mod_fold:
+                            if loc_mod not in mod_folds:
                                 continue
                         else:
                             continue

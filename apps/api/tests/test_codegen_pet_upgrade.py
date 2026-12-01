@@ -158,3 +158,112 @@ def test_integration_status_long_text_and_granular_pet_pulse(qc, session):
         assert ant and len(ant.last_check_status) > 40
     finally:
         integ.TRANSPORT.clear()
+
+
+def test_haraworks_notifications_resolve_actor_and_keep_full_text(qc):
+    from app.domains.sources import router as sources_router
+
+    assert qc.put("/api/v1/integrations/haraworks", json={"value": "hw-session=ok"}).status_code == 204
+    sources_router._NOTI_CACHE.clear()
+    sources_router._HW_USER_NAME_CACHE.clear()
+
+    seen_paths: list[str] = []
+    long_content = (
+        "đã gửi yêu cầu duyệt công việc [BUG][CHAT][Internal] "
+        "Không hiển thị dấu đỏ khi được tag tên trong group tắt thông báo ở màn hình danh sách phòng chat nội bộ."
+    )
+
+    def hw_handler(req: httpx.Request) -> httpx.Response:
+        seen_paths.append(req.url.path)
+        if "/notify_center/notifications" in req.url.path:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "data": [
+                            {
+                                "id": "n1",
+                                "from": {"numberId": 200002162277, "type": 1},
+                                "title": "đã nhắc đến bạn trong một bình luận",
+                                "content": "đã nhắc đến bạn trong một bình luận",
+                                "moduleName": "Công việc",
+                                "link": "https://tasks.haraworks.vn/task/project/6a82d1c51d3b1c5eb6baac40/6afd2c93710c4dc82bf4ef32",
+                                "createdAt": "2026-11-27T07:56:16.562Z",
+                                "isRead": False,
+                            },
+                            {
+                                "id": "n2",
+                                "from": {"numberId": 200002500661, "type": 1},
+                                "title": "Bạn được yêu cầu duyệt một công việc",
+                                "content": long_content,
+                                "moduleName": "Công việc",
+                                "link": "https://tasks.haraworks.vn/task/me/6b08fbfcff539ef3f430d3e6",
+                                "createdAt": "2026-11-27T04:33:25.471Z",
+                                "isRead": True,
+                            },
+                        ]
+                    }
+                },
+            )
+        if "/ta_api/graphql" in req.url.path:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "u0": {"id": 200002162277, "name": "Thái Thị Ý Nhi"},
+                        "u1": {"id": 200002500661, "name": "Nguyễn Đặng Thanh Ngân"},
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    integ.TRANSPORT["haraworks"] = httpx.MockTransport(hw_handler)
+    try:
+        res = qc.get("/api/v1/sources/haraworks-notifications?force=true")
+        assert res.status_code == 200, res.text
+        items = res.json()["items"]
+        assert items[0]["actor"] == "Thái Thị Ý Nhi"
+        assert items[0]["title"] == "Thái Thị Ý Nhi đã nhắc đến bạn trong một bình luận"
+        assert items[0]["content"] == "Thái Thị Ý Nhi đã nhắc đến bạn trong một bình luận"
+        assert items[1]["actor"] == "Nguyễn Đặng Thanh Ngân"
+        assert items[1]["title"] == "Bạn được yêu cầu duyệt một công việc"
+        assert items[1]["content"] == f"Nguyễn Đặng Thanh Ngân {long_content}"
+        assert not any("/hr_api" in p for p in seen_paths)
+
+        # Lần gọi force=true thứ 2 không cần gọi lại GraphQL userInfo nhờ _HW_USER_NAME_CACHE
+        gql_before = sum(1 for p in seen_paths if "/ta_api/graphql" in p)
+        res2 = qc.get("/api/v1/sources/haraworks-notifications?force=true")
+        assert res2.status_code == 200
+        gql_after = sum(1 for p in seen_paths if "/ta_api/graphql" in p)
+        assert gql_after == gql_before
+    finally:
+        integ.TRANSPORT.clear()
+        sources_router._NOTI_CACHE.clear()
+        sources_router._HW_USER_NAME_CACHE.clear()
+
+
+def test_pet_pulse_clears_stale_sync_failure_when_bug_source_newer(qc, session):
+    import datetime as dt
+    from app.domains.bugs.models import BugSource
+    from app.domains.platform.models import Job
+
+    now = dt.datetime.now(dt.timezone.utc)
+    job = Job(
+        kind="sync_all",
+        status="FAILED",
+        result={"error": {"code": "INTERNAL_ERROR", "message": "PendingRollbackError"}},
+        finished_at=now - dt.timedelta(minutes=30),
+    )
+    session.add(job)
+    bs = BugSource(
+        code="haraworks",
+        name="Haraworks (realtime)",
+        last_sync_at=now - dt.timedelta(minutes=1),
+        last_sync_status="ok: 1 mới, 0 đổi, 0 lỗi",
+    )
+    session.add(bs)
+    session.commit()
+
+    pulse = qc.get("/api/v1/sources/pet-pulse").json()
+    assert pulse["data_health"]["last_sync"]["ok"] is True
+    assert pulse["data_health"]["last_sync"]["code"] is None

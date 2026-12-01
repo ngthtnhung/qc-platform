@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import uuid
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
@@ -37,21 +37,50 @@ def _result(r: ingest.IngestResult) -> dict:
 
 # ----------------------------------------------------------------------------- nguồn
 @router.get("/sources")
-def list_sources(kind: str = "", module: str = "", include_retired: bool = False, _: Principal = Depends(current_principal), session: Session = Depends(get_session)):
-    q = select(Source).order_by(Source.kind, Source.title)
+def list_sources(
+    kind: str = "",
+    module: str = "",
+    q: str = "",
+    include_retired: bool = False,
+    _: Principal = Depends(current_principal),
+    session: Session = Depends(get_session),
+):
+    from app.core.text import fold, like_escape
+    from app.domains.bugs.service import expand_module_codes
+
+    stmt = select(Source).order_by(Source.created_at.desc(), Source.title)
     if kind:
-        q = q.where(Source.kind == kind)
+        stmt = stmt.where(Source.kind == kind)
     if not include_retired:
-        q = q.where(Source.status == "active")
-    mod_filter = module.strip().upper()
+        stmt = stmt.where(Source.status == "active")
+    mod_set = set(expand_module_codes(module))
+    terms = fold(q).split() if q and q.strip() else []
+
+    # Nếu có từ khóa q, tìm trước tập source_id có bất kỳ đoạn nội dung hiện hành nào khớp mọi từ khóa
+    content_matched_ids: set[uuid.UUID] = set()
+    if terms:
+        p_stmt = (
+            select(SourceVersion.source_id)
+            .join(SourcePassage, SourcePassage.source_version_id == SourceVersion.id)
+            .where(SourcePassage.is_current.is_(True))
+        )
+        for term in terms:
+            p_stmt = p_stmt.where(SourcePassage.text_fold.like(f"%{like_escape(term)}%", escape="\\"))
+        content_matched_ids = set(session.scalars(p_stmt.distinct()).all())
+
     out = []
-    for s in session.scalars(q):
+    for s in session.scalars(stmt):
         if s.kind not in ingest.KIND_LABEL:  # nguồn cũ của Kho rule / release_build: không phải nguồn tra cứu trích dẫn
             continue
         s_meta = s.meta or {}
         s_mod = str(s_meta.get("module") or "").strip().upper()
-        if mod_filter and s_mod != mod_filter:
+        if mod_set and s_mod not in mod_set:
             continue
+        if terms:
+            meta_hay = fold(f"{s.title} {s_mod} {ingest.KIND_LABEL.get(s.kind, '')} {s.external_url}")
+            title_hit = all(t in meta_hay for t in terms)
+            if not title_hit and s.id not in content_matched_ids:
+                continue
         vers = session.scalars(select(SourceVersion).where(SourceVersion.source_id == s.id).order_by(SourceVersion.created_at.desc())).all()
         counts = dict(session.execute(select(SourcePassage.source_version_id, func.count()).where(SourcePassage.source_version_id.in_([v.id for v in vers] or [uuid.uuid4()]),
                                                                                                    SourcePassage.is_current.is_(True)).group_by(SourcePassage.source_version_id)).all())
@@ -385,9 +414,11 @@ def delete_source_module(code: str, p: Principal = Depends(current_principal), s
 
 @router.get("/sources/task-functions")
 def list_task_functions(q: str = "", team: str = "", module: str = "", status: str = "", closed: str = "",
-                        assignee: str = "", date_range: str = "", sort: str = "created", limit: int = 50, offset: int = 0,
+                        assignee: str = "", approver: str = "", date_range: str = "", date_from: str = "", date_to: str = "",
+                        sort: str = "created", limit: int = 50, offset: int = 0,
                         _: Principal = Depends(current_principal), session: Session = Depends(get_session)):
     from app.core.text import fold, like_escape
+    from app.domains.bugs.service import DV5S_SUBMODULES, compute_created_window, expand_module_codes, parse_csv_values
 
     stmt = (select(SourcePassage, Source).join(SourceVersion, SourceVersion.id == SourcePassage.source_version_id)
             .join(Source, Source.id == SourceVersion.source_id)
@@ -399,18 +430,25 @@ def list_task_functions(q: str = "", team: str = "", module: str = "", status: s
     modules: set[str] = set()
     assignees: set[str] = set()
     statuses: dict[str, str] = {}
+    years: set[str] = set()
     filtered = []
     team_f = team.strip().lower()
-    mod_f = module.strip().upper()
-    st_f = status.strip()
-    as_f = assignee.strip()
-    cutoff_iso = ""
-    year_filter = ""
-    if date_range in ("today", "week", "month", "30d", "quarter"):
-        days_map = {"today": 1, "week": 7, "month": 30, "30d": 30, "quarter": 90}
-        cutoff_iso = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_map[date_range])).isoformat()
-    elif date_range.isdigit() and len(date_range) == 4:
-        year_filter = date_range
+    mod_set = set(expand_module_codes(module))
+    st_set = set(parse_csv_values(status))
+    as_set = set(parse_csv_values(assignee))
+    ap_set = set(parse_csv_values(approver))
+    start_dt, end_dt = compute_created_window(date_range=date_range, date_from=date_from, date_to=date_to)
+
+    def _parse_iso_utc(raw: str) -> dt.datetime | None:
+        s_raw = str(raw or "").strip()
+        if not s_raw:
+            return None
+        try:
+            d = dt.datetime.fromisoformat(s_raw.replace("Z", "+00:00"))
+            return (d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)
+        except ValueError:
+            return None
+
     for p, src in all_rows:
         loc = p.locator or {}
         if loc.get("parent_id") or loc.get("is_group_task"):
@@ -421,6 +459,10 @@ def list_task_functions(q: str = "", team: str = "", module: str = "", status: s
         st_code = loc.get("status")
         st_label = str(loc.get("status_label") or "")
         as_name = str(loc.get("assignee") or "")
+        ap_name = str(loc.get("approver") or "")
+        created_iso = str(loc.get("created_at") or "")
+        if not created_iso or created_iso[:10] < "2024-01-01":
+            continue
         if t_name:
             teams.add(t_name)
         if m_code:
@@ -429,26 +471,31 @@ def list_task_functions(q: str = "", team: str = "", module: str = "", status: s
             assignees.add(as_name)
         if st_code is not None and st_label:
             statuses[str(st_code)] = st_label
+        if len(created_iso) >= 4 and created_iso[:4].isdigit():
+            years.add(created_iso[:4])
         if team_f and team_f not in t_name.lower():
             continue
-        if mod_f and m_code != mod_f:
+        if mod_set and m_code not in mod_set:
             continue
-        if st_f != "" and str(st_code) != st_f:
+        if st_set and str(st_code) not in st_set:
             continue
-        if as_f and as_name != as_f:
+        if as_set and as_name not in as_set:
+            continue
+        if ap_set and ap_name not in ap_set:
             continue
         if closed == "open" and is_closed:
             continue
         if closed == "closed" and not is_closed:
             continue
+        if start_dt is not None or end_dt is not None:
+            c_dt = _parse_iso_utc(created_iso)
+            if c_dt is None:
+                continue
+            if start_dt is not None and c_dt < start_dt:
+                continue
+            if end_dt is not None and c_dt >= end_dt:
+                continue
         lines = (p.text or "").split("\n", 1)
-        created_iso = str(loc.get("created_at") or "")
-        if not created_iso or created_iso[:10] < "2024-01-01":
-            continue
-        if cutoff_iso and created_iso < cutoff_iso:
-            continue
-        if year_filter and not created_iso.startswith(year_filter):
-            continue
         filtered.append({
             "id": str(p.id),
             "task_id": str(loc.get("task_id") or p.external_key or ""),
@@ -463,11 +510,14 @@ def list_task_functions(q: str = "", team: str = "", module: str = "", status: s
             "closed": is_closed,
             "priority": loc.get("priority"),
             "priority_label": str(loc.get("priority_label") or ""),
+            "created_by": str(loc.get("created_by") or ""),
             "assignee": as_name,
-            "approver": str(loc.get("approver") or ""),
+            "approver": ap_name,
             "platform": str(loc.get("platform") or ""),
             "customer": str(loc.get("customer") or ""),
             "build_number": str(loc.get("buildNumber") or ""),
+            "plan_start_at": str(loc.get("plan_start_at") or ""),
+            "plan_end_at": str(loc.get("plan_end_at") or ""),
             "url": str(loc.get("url") or ""),
             "created_at": created_iso,
             "updated_at": str(loc.get("updated_at") or created_iso),
@@ -479,9 +529,11 @@ def list_task_functions(q: str = "", team: str = "", module: str = "", status: s
         filtered.sort(key=lambda x: x["updated_at"], reverse=True)
     else:
         filtered.sort(key=lambda x: x["created_at"], reverse=True)
+    if any(m in modules for m in DV5S_SUBMODULES):
+        modules.add("DV5S")
     total = len(filtered)
     page = filtered[offset:offset + min(limit, 200)]
-    return {"total": total, "items": page, "teams": sorted(teams), "modules": sorted(modules), "assignees": sorted(assignees), "statuses": statuses}
+    return {"total": total, "items": page, "teams": sorted(teams), "modules": sorted(modules), "assignees": sorted(assignees), "statuses": statuses, "years": sorted(years, reverse=True)}
 
 
 class BuildIn(BaseModel):
@@ -511,12 +563,25 @@ def _build_version(session: Session, actor: Principal) -> SourceVersion:
     return ver
 
 
+def _compute_bug_pickup_minutes(session: Session, bugs: list) -> dict[uuid.UUID, dict]:
+    """Ủy thác sang module analytics chuẩn (SLA P1–P4, lịch sử snapshot, không suy đoán updated_at)."""
+    from app.domains.sources.analytics import compute_bugs_analytics
+
+    return compute_bugs_analytics(session, bugs, QC_TEAM_MEMBERS)
+
+
 @router.get("/sources/dashboard")
 def personal_dashboard_tasks(p: Principal = Depends(current_principal), session: Session = Depends(get_session)):
     """Trả toàn bộ task cá nhân cho Dashboard: Bug (Tôi duyệt + Tôi thực hiện), Task Function con tiền tố QC, và Release Function."""
     from app.core.text import fold
     from app.domains.bugs.models import Bug, BugSource, Project
-    from app.domains.bugs.service import CLOSED_STATUSES, PRIORITY_LABELS, STATUS_LABELS
+    from app.domains.bugs.service import (
+        CLOSED_STATUSES,
+        PRIORITY_LABELS,
+        STATUS_LABELS,
+        extract_additional_info,
+        is_bug_classification,
+    )
     from app.domains.platform.models import User
 
     user = session.get(User, p.id)
@@ -535,26 +600,29 @@ def personal_dashboard_tasks(p: Principal = Depends(current_principal), session:
     bug_rows = session.execute(
         select(Bug, BugSource.code).join(BugSource, BugSource.id == Bug.source_id).where(Bug.is_deleted.is_(False))
     ).all()
+    matched_bugs = [b for b, _ in bug_rows if is_me(b.assignee or "") or is_me(b.approver or "")]
+    pickup_map = _compute_bug_pickup_minutes(session, matched_bugs)
     for b, src_code in bug_rows:
         am_asg = is_me(b.assignee or "")
         am_app = is_me(b.approver or "")
         if not am_asg and not am_app:
             continue
         extra = b.extra if isinstance(b.extra, dict) else {}
-        ai = extra.get("additionalInfo") or []
-        info = {str(i.get("key")): i.get("value") for i in ai if isinstance(i, dict)} if isinstance(ai, list) else (ai if isinstance(ai, dict) else {})
+        ai_info = extract_additional_info(extra.get("additionalInfo"), extra)
+        cls_val = b.classification or ai_info["classification"]
         missing: list[str] = []
-        if not str(info.get("customer") or extra.get("customerName") or "").strip():
+        if not ai_info["customer"]:
             missing.append("Khách hàng")
-        if not str(b.module_code or info.get("module") or extra.get("moduleName") or "").strip():
+        if not (b.module_code or ai_info["app_module"]):
             missing.append("Ứng dụng")
-        if not str(info.get("platform") or extra.get("platform") or "").strip():
+        if not ai_info["platform"]:
             missing.append("Nền tảng")
-        if not str(b.classification or info.get("type") or "").strip():
+        if not cls_val:
             missing.append("Phân loại")
-        if not str(info.get("priority") or info.get("severity") or extra.get("severity") or "").strip():
+        if is_bug_classification(cls_val) and not ai_info["severity"]:
             missing.append("Độ nghiêm trọng")
         st = b.status
+        is_done_or_closed = bool(b.is_closed) or (st in CLOSED_STATUSES if st is not None else False)
         p_name, p_ext = proj_map.get(b.project_id, (src_code, "")) if b.project_id else (src_code, "")
         bug_url = b.url or (f"https://tasks.haraworks.vn/task/project/{p_ext}/{b.external_id}" if (p_ext and b.external_id) else (f"https://tasks.haraworks.vn/task/me/{b.external_id}" if b.external_id else ""))
         items.append({
@@ -562,11 +630,12 @@ def personal_dashboard_tasks(p: Principal = Depends(current_principal), session:
             "kind": "bug",
             "external_id": b.external_id,
             "title": b.title,
-            "module": b.module_code or str(info.get("module") or "").upper(),
+            "module": b.module_code or ai_info["app_module"].upper(),
             "project": p_name,
             "status": st,
             "status_label": STATUS_LABELS.get(st, "Mới") if st is not None else "Mới",
-            "closed": st in CLOSED_STATUSES if st is not None else False,
+            "closed": is_done_or_closed,
+            "is_closed": bool(b.is_closed),
             "priority": b.priority,
             "priority_label": PRIORITY_LABELS.get(b.priority, "") if b.priority is not None else "",
             "assignee": b.assignee or "",
@@ -580,6 +649,7 @@ def personal_dashboard_tasks(p: Principal = Depends(current_principal), session:
             "updated_at": str(extra.get("status_Updated_At") or (b.created_at_ext.isoformat() if b.created_at_ext else "")),
             "url": bug_url,
             "missing_fields": missing,
+            **(pickup_map.get(b.id) or {}),
         })
 
     # 2. Task Function (chỉ task con tiền tố QC của 4 dự án Function gán cho tôi)
@@ -619,6 +689,11 @@ def personal_dashboard_tasks(p: Principal = Depends(current_principal), session:
             "updated_at": str(loc.get("updated_at") or loc.get("created_at") or ""),
             "url": str(loc.get("url") or ""),
             "missing_fields": [],
+            **__import__("app.domains.sources.analytics", fromlist=["analyze_non_bug_task"]).analyze_non_bug_task(
+                status=loc.get("status") if loc.get("status") is not None else loc.get("status_code"),
+                is_closed=bool(loc.get("closed")),
+                plan_end_at=loc.get("plan_end_at"),
+            ),
         })
 
     # 3. Release Function (HRWs - RELEASE CHECKLIST gán cho tôi)
@@ -665,6 +740,11 @@ def personal_dashboard_tasks(p: Principal = Depends(current_principal), session:
             "updated_at": str(loc.get("updated_at") or loc.get("created_at") or ""),
             "url": str(loc.get("url") or ""),
             "missing_fields": [],
+            **__import__("app.domains.sources.analytics", fromlist=["analyze_non_bug_task"]).analyze_non_bug_task(
+                status=loc.get("status") if loc.get("status") is not None else loc.get("status_code"),
+                is_closed=bool(loc.get("closed")),
+                plan_end_at=loc.get("plan_end_at"),
+            ),
         })
 
     items.sort(key=lambda x: x["created_at"], reverse=True)
@@ -674,8 +754,247 @@ def personal_dashboard_tasks(p: Principal = Depends(current_principal), session:
     }
 
 
+QC_TEAM_MEMBERS = [
+    {"name": "Nguyễn Thị Tuyết Nhung", "code": "SC017007"},
+    {"name": "Nguyễn Duy Luật", "code": "SC007866"},
+    {"name": "Lâm Ngô Khánh", "code": "SC007872"},
+    {"name": "Huỳnh Hiếu Nghĩa", "code": "SC016771"},
+]
+
+
+@router.get("/sources/team-dashboard")
+def team_qc_dashboard_tasks(_: Principal = Depends(current_principal), session: Session = Depends(get_session)):
+    """Trả toàn bộ task (Bug, Task Function QC, Release Function) của cả Team QC."""
+    from app.core.text import fold
+    from app.domains.bugs.models import Bug, BugSource, Project
+    from app.domains.bugs.service import (
+        CLOSED_STATUSES,
+        PRIORITY_LABELS,
+        STATUS_LABELS,
+        extract_additional_info,
+        is_bug_classification,
+    )
+    from app.domains.platform.models import User
+
+    member_defs: list[dict[str, str]] = list(QC_TEAM_MEMBERS)
+    seen_fold = {fold(m["name"]) for m in member_defs}
+    for u in session.scalars(select(User).where(User.is_active.is_(True))):
+        dn = (u.display_name or "").strip()
+        if dn and fold(dn) not in seen_fold:
+            seen_fold.add(fold(dn))
+            member_defs.append({"name": dn, "code": (u.employee_code or "").strip()})
+
+    member_matchers = [
+        (m["name"], [fold(t) for t in (m["name"], m["code"]) if t and len(t.strip()) >= 3])
+        for m in member_defs
+    ]
+
+    def match_members(person_str: str) -> list[str]:
+        if not person_str:
+            return []
+        fp = fold(person_str)
+        hits = []
+        for m_name, toks in member_matchers:
+            if any(tok in fp for tok in toks):
+                hits.append(m_name)
+        return hits
+
+    items: list[dict] = []
+
+    proj_map = {pr.id: (pr.name, pr.external_id) for pr in session.scalars(select(Project))}
+    bug_rows = session.execute(
+        select(Bug, BugSource.code).join(BugSource, BugSource.id == Bug.source_id).where(Bug.is_deleted.is_(False))
+    ).all()
+    matched_bugs = [b for b, _ in bug_rows if match_members(b.assignee or "") or match_members(b.approver or "")]
+    pickup_map = _compute_bug_pickup_minutes(session, matched_bugs)
+    for b, src_code in bug_rows:
+        asg_hits = match_members(b.assignee or "")
+        app_hits = match_members(b.approver or "")
+        if not asg_hits and not app_hits:
+            continue
+        extra = b.extra if isinstance(b.extra, dict) else {}
+        ai_info = extract_additional_info(extra.get("additionalInfo"), extra)
+        cls_val = b.classification or ai_info["classification"]
+        missing: list[str] = []
+        if not ai_info["customer"]:
+            missing.append("Khách hàng")
+        if not (b.module_code or ai_info["app_module"]):
+            missing.append("Ứng dụng")
+        if not ai_info["platform"]:
+            missing.append("Nền tảng")
+        if not cls_val:
+            missing.append("Phân loại")
+        if is_bug_classification(cls_val) and not ai_info["severity"]:
+            missing.append("Độ nghiêm trọng")
+        st = b.status
+        is_done_or_closed = bool(b.is_closed) or (st in CLOSED_STATUSES if st is not None else False)
+        p_name, p_ext = proj_map.get(b.project_id, (src_code, "")) if b.project_id else (src_code, "")
+        bug_url = b.url or (f"https://tasks.haraworks.vn/task/project/{p_ext}/{b.external_id}" if (p_ext and b.external_id) else (f"https://tasks.haraworks.vn/task/me/{b.external_id}" if b.external_id else ""))
+        qc_members = list(dict.fromkeys([*asg_hits, *app_hits]))
+        items.append({
+            "uid": f"bug_{b.id}",
+            "kind": "bug",
+            "external_id": b.external_id,
+            "title": b.title,
+            "module": b.module_code or ai_info["app_module"].upper(),
+            "project": p_name,
+            "status": st,
+            "status_label": STATUS_LABELS.get(st, "Mới") if st is not None else "Mới",
+            "closed": is_done_or_closed,
+            "is_closed": bool(b.is_closed),
+            "priority": b.priority,
+            "priority_label": PRIORITY_LABELS.get(b.priority, "") if b.priority is not None else "",
+            "assignee": b.assignee or "",
+            "approver": b.approver or "",
+            "role": "assignee" if asg_hits else "approver",
+            "is_assignee": bool(asg_hits),
+            "is_approver": bool(app_hits),
+            "qc_members": qc_members,
+            "plan_start_at": str(extra.get("plan_Start_At") or extra.get("planStartAt") or ""),
+            "plan_end_at": str(extra.get("plan_End_At") or extra.get("planEndAt") or ""),
+            "created_at": b.created_at_ext.isoformat() if b.created_at_ext else "",
+            "updated_at": str(extra.get("status_Updated_At") or (b.created_at_ext.isoformat() if b.created_at_ext else "")),
+            "url": bug_url,
+            "missing_fields": missing,
+            **(pickup_map.get(b.id) or {}),
+        })
+
+    qc_rows = session.scalars(
+        select(SourcePassage)
+        .join(SourceVersion, SourceVersion.id == SourcePassage.source_version_id)
+        .join(Source, Source.id == SourceVersion.source_id)
+        .where(Source.kind == "qc_function_child", Source.status == "active", SourcePassage.is_current.is_(True))
+    ).all()
+    for r in qc_rows:
+        loc = r.locator or {}
+        asg_hits = match_members(str(loc.get("assignee") or ""))
+        app_hits = match_members(str(loc.get("approver") or ""))
+        if not asg_hits and not app_hits:
+            continue
+        qc_members = list(dict.fromkeys([*asg_hits, *app_hits]))
+        items.append({
+            "uid": f"qcfn_{r.id}",
+            "kind": "function",
+            "external_id": str(loc.get("task_id") or r.external_key or ""),
+            "title": (r.text or "").split("\n", 1)[0],
+            "module": str(loc.get("module") or r.heading_path or "").upper(),
+            "project": str(loc.get("team") or loc.get("project") or ""),
+            "status": loc.get("status"),
+            "status_label": str(loc.get("status_label") or "Mới"),
+            "closed": bool(loc.get("closed")),
+            "priority": loc.get("priority"),
+            "priority_label": str(loc.get("priority_label") or ""),
+            "assignee": str(loc.get("assignee") or ""),
+            "approver": str(loc.get("approver") or ""),
+            "role": "assignee" if asg_hits else "approver",
+            "is_assignee": bool(asg_hits),
+            "is_approver": bool(app_hits),
+            "qc_members": qc_members,
+            "plan_start_at": str(loc.get("plan_start_at") or ""),
+            "plan_end_at": str(loc.get("plan_end_at") or ""),
+            "created_at": str(loc.get("created_at") or ""),
+            "updated_at": str(loc.get("updated_at") or loc.get("created_at") or ""),
+            "url": str(loc.get("url") or ""),
+            "missing_fields": [],
+            **__import__("app.domains.sources.analytics", fromlist=["analyze_non_bug_task"]).analyze_non_bug_task(
+                status=loc.get("status") if loc.get("status") is not None else loc.get("status_code"),
+                is_closed=bool(loc.get("closed")),
+                plan_end_at=loc.get("plan_end_at"),
+            ),
+        })
+
+    rel_rows = session.scalars(
+        select(SourcePassage)
+        .join(SourceVersion, SourceVersion.id == SourcePassage.source_version_id)
+        .join(Source, Source.id == SourceVersion.source_id)
+        .where(Source.kind == "release_build", Source.status == "active", SourcePassage.is_current.is_(True))
+    ).all()
+    fn_by_id, fn_by_title = _build_fn_index(session)
+    for r in rel_rows:
+        loc = r.locator or {}
+        if str(loc.get("kind") or "") != "function":
+            continue
+        asg_hits = match_members(str(loc.get("assignee") or ""))
+        app_hits = match_members(str(loc.get("approver") or ""))
+        if not asg_hits and not app_hits:
+            continue
+        bid = str(loc.get("build_id") or r.external_key or "")
+        b_title = (r.text or "").split("\n", 1)[0]
+        src_fn, src_team = _resolve_build_source(bid, b_title, loc, fn_by_id, fn_by_title)
+        qc_members = list(dict.fromkeys([*asg_hits, *app_hits]))
+        items.append({
+            "uid": f"rel_{r.id}",
+            "kind": "release",
+            "external_id": bid,
+            "title": b_title,
+            "module": str(loc.get("module") or r.heading_path or "").upper(),
+            "project": str(loc.get("project") or src_team or "HRWs - RELEASE CHECKLIST"),
+            "source_team": src_team,
+            "source_function": src_fn,
+            "status": loc.get("status_code"),
+            "status_label": str(loc.get("status") or "Mới"),
+            "closed": bool(loc.get("closed")),
+            "priority": loc.get("priority"),
+            "priority_label": str(loc.get("priority_label") or ""),
+            "assignee": str(loc.get("assignee") or ""),
+            "approver": str(loc.get("approver") or ""),
+            "role": "assignee" if asg_hits else "approver",
+            "is_assignee": bool(asg_hits),
+            "is_approver": bool(app_hits),
+            "qc_members": qc_members,
+            "plan_start_at": str(loc.get("plan_start_at") or ""),
+            "plan_end_at": str(loc.get("plan_end_at") or ""),
+            "created_at": str(loc.get("created_at") or ""),
+            "updated_at": str(loc.get("updated_at") or loc.get("created_at") or ""),
+            "url": str(loc.get("url") or ""),
+            "missing_fields": [],
+            **__import__("app.domains.sources.analytics", fromlist=["analyze_non_bug_task"]).analyze_non_bug_task(
+                status=loc.get("status") if loc.get("status") is not None else loc.get("status_code"),
+                is_closed=bool(loc.get("closed")),
+                plan_end_at=loc.get("plan_end_at"),
+            ),
+        })
+
+    items.sort(key=lambda x: x["created_at"], reverse=True)
+    return {
+        "members": QC_TEAM_MEMBERS,
+        "items": items,
+    }
+
+
+from app.domains.sources.hw_users import _HW_USER_NAME_CACHE, resolve_hw_user_ids
+
 _NOTI_CACHE: dict[str, tuple[float, dict]] = {}
-_COLLEAGUE_CACHE: dict[str, str] = {}
+
+
+def _resolve_hw_user_names(session: Session, client: HaraworksClient, raw_items: list[dict]) -> dict[str, str]:
+    """Giải mã from.numberId -> tên đầy đủ từ DB cục bộ + GraphQL userInfo (chỉ đọc, không gọi /hr_api)."""
+    ids: list[str] = []
+    for n in raw_items:
+        if not isinstance(n, dict):
+            continue
+        from_obj = n.get("from")
+        if not isinstance(from_obj, dict):
+            continue
+        if str(from_obj.get("fullName") or from_obj.get("name") or "").strip():
+            continue
+        nid = str(from_obj.get("numberId") or "").strip()
+        if nid.isdigit():
+            ids.append(nid)
+    return resolve_hw_user_ids(session, client, ids)
+
+
+def _prepend_actor(actor: str, text: str) -> str:
+    """Ghép tên người gửi vào đầu câu thông báo nếu nội dung gốc chưa có chủ ngữ."""
+    a = (actor or "").strip()
+    t = (text or "").strip()
+    if not a or not t:
+        return t
+    if t.lower().startswith(a.lower()):
+        return t
+    if t[0].islower():
+        return f"{a} {t}"
+    return t
 
 
 def _fetch_hw_notifications(session: Session, p: Principal, force: bool = False) -> dict:
@@ -693,17 +1012,10 @@ def _fetch_hw_notifications(session: Session, p: Principal, force: bool = False)
     except Exception as exc:  # noqa: BLE001
         return {"connected": False, "error": str(exc), "items": [], "unread_count": 0, "synced_at": dt.datetime.now(dt.timezone.utc).isoformat()}
 
-    headers = {
-        "accept": "application/json",
-        "cookie": client.cookie,
-        "origin": client.base,
-        "referer": f"{client.base}/task/me",
-    }
     try:
-        r_list = client._http.get(
-            f"{client.base}/call/im_api/notify_center/notifications",
+        r_list = client.get_readonly(
+            "/call/im_api/notify_center/notifications",
             params={"page": 1, "page_size": 25, "module": "all"},
-            headers=headers,
             timeout=12.0,
         )
         if r_list.status_code in (401, 403) or 300 <= r_list.status_code < 400:
@@ -720,18 +1032,7 @@ def _fetch_hw_notifications(session: Session, p: Principal, force: bool = False)
             return res_obj
         r_list.raise_for_status()
         raw_items = (r_list.json().get("data") or {}).get("data") or []
-        # Giải mã tên người gửi (tối đa 10 người mới mỗi lượt)
-        actor_ids = list({str((x.get("from") or {}).get("numberId") or "") for x in raw_items if isinstance(x, dict) and (x.get("from") or {}).get("numberId")})
-        for aid in actor_ids[:10]:
-            if aid and aid not in _COLLEAGUE_CACHE:
-                try:
-                    rc = client._http.get(f"{client.base}/call/hr_api/colleague", params={"HaraId": aid}, headers=headers, timeout=6.0)
-                    if rc.is_success:
-                        fn = ((rc.json().get("data") or {}).get("fullName") or "").strip()
-                        if fn:
-                            _COLLEAGUE_CACHE[aid] = fn
-                except Exception:  # noqa: BLE001
-                    pass
+        user_names = _resolve_hw_user_names(session, client, raw_items)
 
         task_id_re = re.compile(r"([0-9a-f]{24})", re.I)
         mention_re = re.compile(r"nhắc|mention|@|bình luận|trả lời|comment|tag", re.I)
@@ -740,9 +1041,15 @@ def _fetch_hw_notifications(session: Session, p: Principal, force: bool = False)
         for n in raw_items:
             if not isinstance(n, dict):
                 continue
-            aid = str((n.get("from") or {}).get("numberId") or "")
-            title = str(n.get("title") or "").strip()
-            content = str(n.get("content") or "").strip()
+            from_obj = n.get("from") or {}
+            nid = str(from_obj.get("numberId") or "").strip() if isinstance(from_obj, dict) else ""
+            actor_name = (
+                str(from_obj.get("fullName") or from_obj.get("name") or "").strip() if isinstance(from_obj, dict) else ""
+            ) or user_names.get(nid, "")
+            raw_title = str(n.get("title") or "").strip()
+            raw_content = str(n.get("content") or "").strip()
+            title = _prepend_actor(actor_name, raw_title)
+            content = _prepend_actor(actor_name, raw_content)
             link = str(n.get("link") or "").strip()
             if link and link.startswith("/"):
                 link = f"{client.base}{link}"
@@ -754,7 +1061,7 @@ def _fetch_hw_notifications(session: Session, p: Principal, force: bool = False)
                 "title": title,
                 "content": content,
                 "module_name": str(n.get("moduleName") or "Haraworks"),
-                "actor": _COLLEAGUE_CACHE.get(aid, ""),
+                "actor": actor_name,
                 "link": link,
                 "task_id": m_tid.group(1) if m_tid else "",
                 "created_at": str(n.get("createdAt") or ""),
@@ -787,6 +1094,7 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
     """Trả dữ liệu realtime cho Bé Pet & dấu chấm đỏ Left Menu: thông báo Haraworks, bug mới gán chưa check > 1 phút, số bug mới & báo cáo ngày."""
     from app.core.text import fold
     from app.domains.bugs.models import Bug, Project
+    from app.domains.bugs.service import CLOSED_STATUSES, extract_additional_info, is_bug_classification
     from app.domains.platform.models import User
 
     now_utc = dt.datetime.now(dt.timezone.utc)
@@ -810,9 +1118,14 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
             since_dt = None
 
     proj_map = {pr.id: (pr.name, pr.external_id) for pr in session.scalars(select(Project))}
-    all_bugs = session.scalars(select(Bug).order_by(Bug.created_at_ext.desc().nullslast()).limit(500)).all()
+    all_bugs = session.scalars(
+        select(Bug).where(Bug.is_deleted.is_(False)).order_by(Bug.created_at_ext.desc().nullslast()).limit(500)
+    ).all()
     new_bugs_count = 0
     latest_bug_at = ""
+    open_bugs_count = 0
+    closed_bugs_count = 0
+    max_updated_at = ""
     unchecked_bugs = []
     todo_today = 0
     overdue = 0
@@ -823,6 +1136,14 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
     for b in all_bugs:
         if not latest_bug_at and b.created_at_ext:
             latest_bug_at = b.created_at_ext.isoformat()
+        if b.updated_at_ext:
+            u_iso = b.updated_at_ext.isoformat()
+            if u_iso > max_updated_at:
+                max_updated_at = u_iso
+        if b.is_closed:
+            closed_bugs_count += 1
+        else:
+            open_bugs_count += 1
         if since_dt and b.created_at_ext and b.created_at_ext > since_dt:
             new_bugs_count += 1
         am_asg = is_me(b.assignee or "")
@@ -834,10 +1155,10 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
             f"https://tasks.haraworks.vn/task/project/{p_ext}/{b.external_id}" if (p_ext and b.external_id)
             else (f"https://tasks.haraworks.vn/task/me/{b.external_id}" if b.external_id else "")
         )
-        is_closed = b.status in (5, 10, 11)
+        is_closed = bool(b.is_closed) or (b.status in CLOSED_STATUSES if b.status is not None else False)
         extra = b.extra or {}
-        raw_info = extra.get("additionalInfo") or []
-        info = {str(x.get("key")): x.get("value") for x in raw_info if isinstance(x, dict)} if isinstance(raw_info, list) else (raw_info if isinstance(raw_info, dict) else {})
+        ai_info = extract_additional_info(extra.get("additionalInfo"), extra)
+        cls_val = b.classification or ai_info["classification"]
         plan_end = str(extra.get("plan_End_At") or extra.get("planEndAt") or "")[:10]
         if not is_closed:
             if plan_end and plan_end < vn_today:
@@ -848,18 +1169,17 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
                 need_approval += 1
             if am_asg or (plan_end and plan_end <= vn_today):
                 todo_today += 1
-        # Thiếu 1 trong 5 trường
         missing_any = (
-            not str(info.get("customer") or "").strip()
-            or not str(b.module_code or info.get("module") or "").strip()
-            or not str(info.get("platform") or extra.get("platform") or "").strip()
-            or not str(b.classification or info.get("type") or "").strip()
-            or not str(info.get("priority") or info.get("severity") or extra.get("severity") or "").strip()
+            not ai_info["customer"]
+            or not (b.module_code or ai_info["app_module"])
+            or not ai_info["platform"]
+            or not cls_val
+            or (is_bug_classification(cls_val) and not ai_info["severity"])
         )
         if missing_any:
             incomplete_bugs += 1
-        # Bug mới gán cho mình ở trạng thái Mới (0) chưa check quá 1 phút
-        if am_asg and (b.status == 0 or b.status is None):
+        # Bug mới gán cho mình ở trạng thái Mới (0) chưa check quá 1 phút (chưa đóng)
+        if am_asg and not b.is_closed and (b.status == 0 or b.status is None):
             age_sec = (now_utc - b.created_at_ext).total_seconds() if b.created_at_ext else 999
             if age_sec >= 60:
                 unchecked_bugs.append({
@@ -983,14 +1303,22 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
     if fig_state != "active":
         missing_integrations.append("figma")
 
-    # Kiểm tra trạng thái job đồng bộ gần nhất (nếu có lỗi đồng bộ Haraworks)
+    # Kiểm tra trạng thái job đồng bộ gần nhất & đối chiếu BugSource.last_sync_at (tránh kẹt báo lỗi job cũ khi nền đã sync ok)
+    from app.domains.bugs.models import BugSource
     from app.domains.platform.models import Job
+
+    def _aware_dt(val: dt.datetime | None) -> dt.datetime | None:
+        if val is None:
+            return None
+        return val.replace(tzinfo=dt.timezone.utc) if val.tzinfo is None else val
+
     last_job = session.scalar(
         select(Job)
-        .where(Job.kind.in_(["sync_all", "bugs_sync", "functions_sync", "builds_sync"]))
+        .where(Job.kind.in_(["sync_all", "sync_bugs", "sync_task_functions", "sync_builds", "bugs_sync", "functions_sync", "builds_sync"]))
         .order_by(Job.created_at.desc())
         .limit(1)
     )
+    bug_src = session.scalar(select(BugSource).where(BugSource.code == "haraworks"))
     last_sync = {"ok": True, "code": None, "message": None, "at": None}
     if last_job is not None:
         err_obj = (last_job.result or {}).get("error") if isinstance(last_job.result, dict) else None
@@ -1004,6 +1332,12 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
         elif last_job.finished_at:
             last_sync["at"] = last_job.finished_at.isoformat()
 
+    if bug_src is not None and bug_src.last_sync_at and (bug_src.last_sync_status or "").startswith("ok:"):
+        bs_at = _aware_dt(bug_src.last_sync_at)
+        job_at = _aware_dt(last_job.finished_at or last_job.created_at) if last_job is not None else None
+        if bs_at is not None and (job_at is None or bs_at > job_at):
+            last_sync = {"ok": True, "code": None, "message": None, "at": bs_at.isoformat()}
+
     # Tính trạng thái AI tổng hợp nhưng ưu tiên báo lỗi nếu bất kỳ khóa nào đã cấu hình bị expired/error
     if gem_state in ("expired", "error"):
         ai_summary = gem_state
@@ -1016,9 +1350,11 @@ def get_pet_pulse(since: str = "", force: bool = False, p: Principal = Depends(c
     else:
         ai_summary = "missing"
 
+    bug_revision = f"{latest_bug_at}|{len(all_bugs)}|{open_bugs_count}|{closed_bugs_count}|{max_updated_at}"
     return {
         "new_bugs_count": new_bugs_count,
         "latest_bug_at": latest_bug_at,
+        "bug_revision": bug_revision,
         "unchecked_bugs": unchecked_bugs[:20],
         "notifications": noti,
         "mentions": mentions[:20],
@@ -1089,23 +1425,51 @@ def haraworks_media_proxy(
         "cloudfront.net",
         "amazonaws.com",
     )
-    if u.scheme != "https" or not any(host == s or host.endswith("." + s) for s in allowed_suffixes):
+    def _is_haraworks_host(h: str) -> bool:
+        return h == "haraworks.vn" or h.endswith(".haraworks.vn")
+
+    def _is_allowed_host(h: str) -> bool:
+        return any(h == s or h.endswith("." + s) for s in allowed_suffixes)
+
+    if u.scheme != "https" or not _is_allowed_host(host):
         raise AppError("URL đính kèm không nằm trong danh sách host cho phép preview", code="MEDIA_HOST_BLOCKED", status=403)
-    headers = {"accept": "*/*"}
+    base_headers = {"accept": "*/*"}
     range_hdr = request.headers.get("range")
     if range_hdr:
-        headers["range"] = range_hdr
-    if host.endswith("haraworks.vn") or host.endswith("zuizui.io"):
+        base_headers["range"] = range_hdr
+    hw_cookie = ""
+    hw_referer = ""
+    if _is_haraworks_host(host):
         try:
             c = integ.haraworks_client(session, p)
-            headers["cookie"] = c.cookie
-            headers["referer"] = f"{c.base}/task/me"
+            hw_cookie = c.cookie
+            hw_referer = f"{c.base}/task/me"
             c.close()
         except Exception:  # noqa: BLE001
             pass
     try:
-        with httpx.Client(timeout=60, follow_redirects=True) as client:
-            r = client.get(url, headers=headers)
+        cur_url = url.split("#", 1)[0]
+        r: httpx.Response | None = None
+        with httpx.Client(timeout=60, follow_redirects=False) as client:
+            for _ in range(5):
+                cur_host = (urlparse(cur_url).hostname or "").lower()
+                hop_headers = dict(base_headers)
+                if hw_cookie and _is_haraworks_host(cur_host):
+                    hop_headers["cookie"] = hw_cookie
+                    hop_headers["referer"] = hw_referer
+                r = client.get(cur_url, headers=hop_headers)
+                if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                    next_url = urljoin(cur_url, r.headers["location"]).split("#", 1)[0]
+                    nu = urlparse(next_url)
+                    nhost = (nu.hostname or "").lower()
+                    if nu.scheme != "https" or not _is_allowed_host(nhost):
+                        raise AppError("URL chuyển hướng không nằm trong danh sách host cho phép", code="MEDIA_HOST_BLOCKED", status=403)
+                    cur_url = next_url
+                    continue
+                break
+        assert r is not None
+    except AppError:
+        raise
     except httpx.HTTPError as exc:
         raise AppError(f"Không tải được tệp xem trước: {exc.__class__.__name__}", code="MEDIA_FETCH_FAILED", status=502) from exc
     if r.status_code >= 400:
@@ -1126,12 +1490,19 @@ def haraworks_media_proxy(
             ".m4a": "audio/mp4",
             ".ogg": "audio/ogg",
             ".pdf": "application/pdf",
+            ".txt": "text/plain; charset=utf-8",
+            ".log": "text/plain; charset=utf-8",
+            ".csv": "text/plain; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".md": "text/plain; charset=utf-8",
         }
         path_l = (u.path or "").lower()
         guessed = next((mt for ext, mt in ext_map.items() if path_l.endswith(ext)), None)
         if not guessed:
             guessed = mimetypes.guess_type(u.path)[0]
         ctype = guessed or "application/octet-stream"
+    elif ctype == "text/plain":
+        ctype = "text/plain; charset=utf-8"
 
     resp_headers = {
         "Content-Disposition": "inline",
@@ -1171,7 +1542,7 @@ def haraworks_task_detail(task_id: str, p: Principal = Depends(current_principal
 
     client = integ.haraworks_client(session, p)
     try:
-        return get_haraworks_task_detail(client, task_id)
+        return get_haraworks_task_detail(client, task_id, session=session)
     finally:
         client.close()
 
@@ -1241,9 +1612,11 @@ def _resolve_build_source(bid: str, b_title: str, loc: dict, fn_by_id: dict[str,
 
 @router.get("/sources/builds")
 def list_builds(q: str = "", team: str = "", module: str = "", kind: str = "", status: str = "", closed: str = "",
-                assignee: str = "", year: str = "", sort: str = "created", limit: int = 50, offset: int = 0,
+                assignee: str = "", approver: str = "", year: str = "", date_range: str = "", date_from: str = "", date_to: str = "",
+                sort: str = "created", limit: int = 50, offset: int = 0,
                 _: Principal = Depends(current_principal), session: Session = Depends(get_session)):
     from app.core.text import fold, like_escape
+    from app.domains.bugs.service import DV5S_SUBMODULES, compute_created_window, expand_module_codes, parse_csv_values
     from app.domains.sources.sync_live import FUNCTION_PROJECTS
 
     fn_by_id, fn_by_title = _build_fn_index(session)
@@ -1262,11 +1635,23 @@ def list_builds(q: str = "", team: str = "", module: str = "", kind: str = "", s
     years: set[str] = set()
     filtered = []
     team_f = team.strip().lower()
-    mod_f = module.strip().upper()
+    mod_set = set(expand_module_codes(module))
     kind_f = kind.strip().lower()
-    st_f = status.strip()
-    as_f = assignee.strip()
-    yr_f = year.strip()
+    st_set = set(parse_csv_values(status))
+    as_set = set(parse_csv_values(assignee))
+    ap_set = set(parse_csv_values(approver))
+    start_dt, end_dt = compute_created_window(date_range=date_range, date_from=date_from, date_to=date_to, year=year)
+
+    def _parse_iso_utc(raw: str) -> dt.datetime | None:
+        s_raw = str(raw or "").strip()
+        if not s_raw:
+            return None
+        try:
+            d = dt.datetime.fromisoformat(s_raw.replace("Z", "+00:00"))
+            return (d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)
+        except ValueError:
+            return None
+
     for p in all_rows:
         loc = p.locator or {}
         if loc.get("parent_task") or loc.get("parent_id") or loc.get("is_group_task"):
@@ -1282,6 +1667,7 @@ def list_builds(q: str = "", team: str = "", module: str = "", kind: str = "", s
         st_code = loc.get("status_code")
         st_label = str(loc.get("status") or "")
         as_name = str(loc.get("assignee") or "")
+        ap_name = str(loc.get("approver") or "")
         created_iso = str(loc.get("created_at") or p.created_at.isoformat())
         if m_code:
             modules.add(m_code)
@@ -1293,16 +1679,24 @@ def list_builds(q: str = "", team: str = "", module: str = "", kind: str = "", s
             years.add(created_iso[:4])
         if team_f and team_f != src_team.lower():
             continue
-        if mod_f and m_code != mod_f:
+        if mod_set and m_code not in mod_set:
             continue
         if kind_f and b_kind != kind_f:
             continue
-        if st_f != "" and str(st_code) != st_f:
+        if st_set and str(st_code) not in st_set:
             continue
-        if as_f and as_name != as_f:
+        if as_set and as_name not in as_set:
             continue
-        if yr_f and not created_iso.startswith(yr_f):
+        if ap_set and ap_name not in ap_set:
             continue
+        if start_dt is not None or end_dt is not None:
+            c_dt = _parse_iso_utc(created_iso)
+            if c_dt is None:
+                continue
+            if start_dt is not None and c_dt < start_dt:
+                continue
+            if end_dt is not None and c_dt >= end_dt:
+                continue
         if closed == "open" and is_closed:
             continue
         if closed == "closed" and not is_closed:
@@ -1324,12 +1718,15 @@ def list_builds(q: str = "", team: str = "", module: str = "", kind: str = "", s
             "closed": is_closed,
             "priority": loc.get("priority"),
             "priority_label": str(loc.get("priority_label") or ""),
+            "created_by": str(loc.get("created_by") or ""),
             "assignee": as_name,
-            "approver": str(loc.get("approver") or ""),
+            "approver": ap_name,
             "version": str(loc.get("version") or ""),
             "platform": str(loc.get("platform") or ""),
             "parent_task": str(loc.get("parent_task") or ""),
             "linked_count": len(loc.get("linked_ids") or []),
+            "plan_start_at": str(loc.get("plan_start_at") or ""),
+            "plan_end_at": str(loc.get("plan_end_at") or ""),
             "url": str(loc.get("url") or ""),
             "created_at": created_iso,
             "updated_at": str(loc.get("updated_at") or created_iso),
@@ -1341,6 +1738,8 @@ def list_builds(q: str = "", team: str = "", module: str = "", kind: str = "", s
         filtered.sort(key=lambda x: x["updated_at"], reverse=True)
     else:
         filtered.sort(key=lambda x: x["created_at"], reverse=True)
+    if any(m in modules for m in DV5S_SUBMODULES):
+        modules.add("DV5S")
     return {
         "total": len(filtered), "items": filtered[offset:offset + min(limit, 200)],
         "teams": four_teams, "modules": sorted(modules),
@@ -1465,14 +1864,16 @@ async def upload_builds_json(file: UploadFile = File(...), p: Principal = Depend
 
 
 @router.post("/sources/upload", status_code=201)
-async def upload_source(kind: str = Form(...), title: str = Form(...), version_label: str = Form(""), external_url: str = Form(""), module: str = Form(""), file: UploadFile = File(...),
+async def upload_source(kind: str = Form(...), title: str = Form(""), version_label: str = Form(""), external_url: str = Form(""), module: str = Form(""), file: UploadFile = File(...),
                         p: Principal = Depends(require(Perm.FILES_WRITE)), session: Session = Depends(get_session), storage: StorageBackend = Depends(storage_dep)):
-    """Upload tài liệu BA (.docx) hoặc wiki (.docx/.html/.md/.txt). Cùng tên nguồn ⇒ thêm PHIÊN BẢN mới; bản cũ không bị xóa."""
+    """Upload tài liệu BA (.docx) hoặc wiki (.docx/.html/.md/.txt). Tên nguồn mặc định lấy tên tệp nếu không nhập."""
     limit = get_settings().max_source_upload_bytes
     data = await file.read(limit + 1)
     if len(data) > limit:
         raise AppError("Tệp vượt quá giới hạn kích thước", code="FILE_TOO_LARGE", status=413)
-    return _result(ingest.ingest_document(session, storage, actor=p, kind=kind, title=title, filename=file.filename or "", data=data,
+    raw_fname = (file.filename or "").replace("\\", "/").split("/")[-1].strip()
+    effective_title = (title or "").strip() or raw_fname or "Tài liệu"
+    return _result(ingest.ingest_document(session, storage, actor=p, kind=kind, title=effective_title, filename=file.filename or "", data=data,
                                           version_label=version_label or None, external_url=external_url, module=module))
 
 
@@ -1771,6 +2172,71 @@ def retire_source(source_id: uuid.UUID, p: Principal = Depends(require(Perm.FILE
         raise NotFound("Không thấy nguồn")
     s.status = "retired"
     log_audit(session, p, "SOURCE_RETIRE", resource_type="source", resource_id=str(s.id))
+
+
+@router.get("/sources/{source_id}/preview")
+def preview_source_document(
+    source_id: uuid.UUID,
+    _: Principal = Depends(current_principal),
+    session: Session = Depends(get_session),
+    storage: StorageBackend = Depends(storage_dep),
+):
+    """Trả bản xem trước hoàn chỉnh (HTML/PDF/Figma) của nguồn tài liệu thay vì chỉ trích xuất đoạn text rời."""
+    from app.domains.files import service as file_service
+    from app.domains.sources.preview import build_file_preview, render_markdown_html
+
+    s = session.get(Source, source_id)
+    if s is None:
+        raise NotFound("Không thấy nguồn")
+    ver = session.scalar(select(SourceVersion).where(SourceVersion.source_id == s.id).order_by(SourceVersion.created_at.desc()))
+    s_meta = s.meta or {}
+    images = list(s_meta.get("images") or [])
+
+    if ver is not None and ver.file_id is not None:
+        try:
+            rec = file_service.get_file(session, ver.file_id)
+            data = storage.get(rec.storage_key)
+            built = build_file_preview(data, rec.original_name, rec.mime)
+            return {
+                "kind": s.kind,
+                "url": s.external_url,
+                "file_id": str(rec.id),
+                "images": images,
+                **built,
+            }
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Nguồn Figma hoặc nguồn dán văn bản không có file gốc -> ghép lại thành bản xem trước liền mạch
+    rows = (
+        session.scalars(
+            select(SourcePassage)
+            .where(SourcePassage.source_version_id == ver.id, SourcePassage.is_current.is_(True))
+            .order_by(SourcePassage.seq)
+            .limit(1000)
+        ).all()
+        if ver is not None
+        else []
+    )
+    if s.kind == "figma":
+        text_doc = "\n\n".join(r.text for r in rows if r.text)
+        return {
+            "mode": "figma",
+            "kind": s.kind,
+            "url": s.external_url,
+            "file_id": None,
+            "images": images,
+            "html": render_markdown_html(text_doc) if text_doc.strip() else "",
+        }
+    text_doc = "\n\n".join(r.text for r in rows if r.text)
+    return {
+        "mode": "html",
+        "kind": s.kind,
+        "url": s.external_url,
+        "file_id": None,
+        "images": images,
+        "html": render_markdown_html(text_doc),
+    }
 
 
 @router.get("/sources/{source_id}/passages")

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 from functools import lru_cache
 
 from pydantic import Field, field_validator, model_validator
@@ -22,6 +24,7 @@ class Settings(BaseSettings):
     jwt_signing_key: str
     # KEK bọc khóa dữ liệu của vault: base64 của đúng 32 byte. KHÔNG lưu trong DB.
     secret_kek: str
+    runner_bootstrap_secret: str = ""
 
     access_token_minutes: int = 15
     refresh_token_days: int = 14
@@ -83,6 +86,12 @@ class Settings(BaseSettings):
     @property
     def origins(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def effective_runner_bootstrap_secret(self) -> str:
+        if self.runner_bootstrap_secret.strip():
+            return self.runner_bootstrap_secret.strip()
+        return hmac.new(self.jwt_signing_key.encode(), b"qc-runner-bootstrap-v1", hashlib.sha256).hexdigest()
 
 
 @lru_cache

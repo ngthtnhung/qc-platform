@@ -5,13 +5,21 @@ CHƯA kiểm chứng với dịch vụ thật (cần cookie/token của bạn): 
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 import httpx
 
 from app.core.errors import AppError
 
-BATCH_SIZE = 50
+BATCH_SIZE = 30
+_TRANSIENT_HTTP_ERRORS = (
+    httpx.RemoteProtocolError,
+    httpx.ConnectError,
+    httpx.ReadTimeout,
+    httpx.ReadError,
+    httpx.WriteError,
+)
 HTML_ENT = {"&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'"}
 
 
@@ -35,14 +43,51 @@ class HaraworksClient:
     def __init__(self, base_url: str, cookie: str, transport: httpx.BaseTransport | None = None, timeout: float = 30.0):
         self.base = base_url.rstrip("/")
         self.cookie = cookie
-        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
+        self._transport = transport
+        self._timeout = timeout
+        self._http = self._new_client()
+
+    def _new_client(self) -> httpx.Client:
+        return httpx.Client(transport=self._transport, timeout=self._timeout, follow_redirects=False)
+
+    def _reset_http(self) -> None:
+        if self._transport is not None:
+            return
+        try:
+            self._http.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self._http = self._new_client()
+
+    def _with_retry(self, fn):
+        delays = (0.35, 0.8)
+        for attempt in range(len(delays) + 1):
+            try:
+                return fn()
+            except _TRANSIENT_HTTP_ERRORS:
+                if attempt >= len(delays):
+                    raise
+                self._reset_http()
+                time.sleep(delays[attempt])
 
     def close(self) -> None:
         self._http.close()
 
     def gql(self, query: str, allow_partial: bool = False) -> dict[str, Any]:
-        res = self._http.post(f"{self.base}/call/ta_api/graphql", json={"query": query},
-                              headers={"cookie": self.cookie, "origin": self.base, "referer": f"{self.base}/task/me", "accept": "application/json"})
+        stripped = re.sub(r'"(?:\\.|[^"\\])*"', '""', query or "").strip()
+        if re.search(r"(?:^|[\s;])(mutation|subscription)\b", stripped, re.I):
+            raise AppError(
+                "Hệ thống chỉ cho phép đọc dữ liệu Haraworks, từ chối mọi thao tác ghi (mutation).",
+                code="HARAWORKS_READONLY_BLOCKED",
+                status=403,
+            )
+        res = self._with_retry(
+            lambda: self._http.post(
+                f"{self.base}/call/ta_api/graphql",
+                json={"query": query},
+                headers={"cookie": self.cookie, "origin": self.base, "referer": f"{self.base}/task/me", "accept": "application/json"},
+            )
+        )
         if res.status_code in (401, 403) or 300 <= res.status_code < 400:
             raise HaraworksAuthError(f"Cookie Haraworks hết hạn hoặc không hợp lệ (HTTP {res.status_code})")
         if res.status_code >= 400:
@@ -72,13 +117,42 @@ class HaraworksClient:
         r = data.get("getListTask")
         return None if not r else {"ids": r.get("tasks") or [], "timestamp": str(r.get("timestamp"))}
 
+    def get_readonly(self, path: str, *, params: dict[str, Any] | None = None, timeout: float = 12.0) -> httpx.Response:
+        """Gọi GET chỉ-đọc tới Haraworks và chặn tuyệt đối các endpoint thuộc phân hệ HR (/hr_api)."""
+        clean_path = (path or "").strip()
+        if not clean_path.startswith("/") or clean_path.startswith("//"):
+            raise AppError("Đường dẫn API Haraworks không hợp lệ", code="VALIDATION_ERROR", status=422)
+        if "/hr_api" in clean_path.lower():
+            raise AppError("Không cho phép gọi API thuộc phân hệ HR của Haraworks.", code="HARAWORKS_HR_BLOCKED", status=403)
+        return self._with_retry(
+            lambda: self._http.get(
+                f"{self.base}{clean_path}",
+                params=params,
+                headers={"accept": "application/json", "cookie": self.cookie, "origin": self.base, "referer": f"{self.base}/task/me"},
+                timeout=timeout,
+            )
+        )
+
+    def _fetch_task_chunk(self, chunk: list[str], fields: str) -> list[dict]:
+        valid = [tid for tid in chunk if re.fullmatch(r"[0-9a-f]{24}", tid)]
+        if not valid:
+            return []
+        q = "query{" + " ".join(f't{k}:getTaskById(id:"{tid}"){{{fields}}}' for k, tid in enumerate(valid)) + "}"
+        try:
+            data = self.gql(q, allow_partial=True)
+            return [t for t in data.values() if t]
+        except HaraworksAuthError:
+            raise
+        except Exception:
+            if len(valid) <= 1:
+                raise
+            mid = len(valid) // 2
+            return self._fetch_task_chunk(valid[:mid], fields) + self._fetch_task_chunk(valid[mid:], fields)
+
     def get_tasks(self, ids: list[str], fields: str) -> list[dict]:
         out: list[dict] = []
         for i in range(0, len(ids), BATCH_SIZE):
-            chunk = ids[i:i + BATCH_SIZE]
-            q = "query{" + " ".join(f't{k}:getTaskById(id:"{tid}"){{{fields}}}' for k, tid in enumerate(chunk) if re.fullmatch(r"[0-9a-f]{24}", tid)) + "}"
-            data = self.gql(q, allow_partial=True)
-            out.extend(t for t in data.values() if t)
+            out.extend(self._fetch_task_chunk(ids[i:i + BATCH_SIZE], fields))
         return out
 
 

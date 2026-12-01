@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, clearStoredApiError, readStoredApiErrors, type ApiErrorEventDetail } from "@/lib/api";
+import { api, clearStoredApiError, clearTransientDataErrors, readStoredApiErrors, type ApiErrorEventDetail } from "@/lib/api";
 import {
   DEFAULT_PET_CONFIG,
   formatDateBadge,
@@ -39,6 +39,7 @@ type UncheckedBug = {
 export type PetPulse = {
   new_bugs_count: number;
   latest_bug_at: string;
+  bug_revision?: string;
   unchecked_bugs: UncheckedBug[];
   notifications: {
     connected: boolean;
@@ -71,8 +72,17 @@ export type PetPulse = {
   checked_at: string;
 };
 
-type CatAction = "idle" | "typing" | "jump" | "sing";
-const ACTIONS: CatAction[] = ["typing", "idle", "jump", "sing"];
+type CatAction = "typing" | "coffee" | "hero" | "sleep" | "happy" | "tired";
+const IDLE_ACTIONS: CatAction[] = ["typing", "coffee", "hero", "sleep", "happy"];
+
+const PET_SPRITES: Record<CatAction, string> = {
+  typing: "/pet/cat-laptop.png",
+  coffee: "/pet/cat-coffee.png",
+  hero: "/pet/cat-hero.png",
+  sleep: "/pet/cat-sleep.png",
+  happy: "/pet/cat-fish.png",
+  tired: "/pet/cat-tired.png",
+};
 
 const QC_QUIPS = [
   "Meow~ Dev bảo 'máy anh chạy bình thường' hả? Chụp màn hình gửi lại liền nha 😼",
@@ -168,6 +178,7 @@ type BubbleItem = {
   id: string;
   title: string;
   subtitle?: string;
+  actor?: string;
   module?: string;
   url: string;
   createdAt?: string;
@@ -184,6 +195,7 @@ type BubbleState = {
   kind: "report" | "alert" | "quip" | "missing_key" | "integration_error" | "data_error";
   title: string;
   text?: string;
+  actor?: string;
   stats?: ReportStats;
   items: BubbleItem[];
   missingKeys?: string[];
@@ -209,6 +221,37 @@ type HealthDiagnostic = {
   focusKey: string;
   missingKeys: string[];
 };
+
+function formatNotiFullText(actor?: string, title?: string, content?: string): string {
+  const body = (content || title || "").trim();
+  const a = (actor || "").trim();
+  if (!a) return body;
+  if (!body) return a;
+  if (body.toLowerCase().startsWith(a.toLowerCase())) return body;
+  const first = body[0];
+  if (first && first === first.toLowerCase() && first !== first.toUpperCase()) {
+    return `${a} ${body}`;
+  }
+  return `${a}: ${body}`;
+}
+
+function renderTextWithActor(text: string, actor?: string) {
+  const a = (actor || "").trim();
+  if (!a || !text) return text;
+  if (text.toLowerCase().startsWith(a.toLowerCase())) {
+    return (
+      <>
+        <strong className="noti-actor-name">{text.slice(0, a.length)}</strong>
+        {text.slice(a.length)}
+      </>
+    );
+  }
+  return (
+    <>
+      <strong className="noti-actor-name">{a}</strong> {text}
+    </>
+  );
+}
 
 function buildHealthDiagnostic(
   pulseData: PetPulse | null,
@@ -323,11 +366,16 @@ export function QaPetWidget({
     vert: "above",
   });
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{ startX: number; startY: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const dragRef = useRef<{ startX: number; startY: number; lastX: number; ox: number; oy: number; moved: boolean } | null>(null);
   const quipIdxRef = useRef(0);
   const dismissedErrFpRef = useRef<string>("");
   const [storedErrors, setStoredErrors] = useState<Record<string, ApiErrorEventDetail>>({});
   const [rechecking, setRechecking] = useState(false);
+  const pulseRef = useRef<PetPulse | null>(null);
+  const pulseInFlightRef = useRef(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragTilt, setDragTilt] = useState(0);
+  const [pokeKey, setPokeKey] = useState(0);
 
   // Tự động chọn hướng hiển thị bong bóng để không bao giờ bị che khuất ở mép trái / mép trên màn hình
   const updateBubbleDirection = useCallback(() => {
@@ -359,15 +407,24 @@ export function QaPetWidget({
     return () => window.removeEventListener("qc:pet-config", onCfg);
   }, []);
 
-  // Tự động thay đổi hành động (bấm máy tính, thư giãn, nhảy, hát) mỗi 7 giây
+  // Lâu lâu (ngẫu nhiên 45–90 giây) Bé Mèo mới đổi sang 1 hành động ngẫu nhiên khác, không đổi liên tục
   useEffect(() => {
     if (!cfg.visible) return;
-    let idx = 0;
-    const t = setInterval(() => {
-      idx = (idx + 1) % ACTIONS.length;
-      setAction(ACTIONS[idx]);
-    }, 7000);
-    return () => clearInterval(t);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNext = () => {
+      const waitMs = 45_000 + Math.floor(Math.random() * 45_000);
+      timer = setTimeout(() => {
+        setAction((prev) => {
+          const choices = IDLE_ACTIONS.filter((a) => a !== prev);
+          return choices[Math.floor(Math.random() * choices.length)] || "typing";
+        });
+        scheduleNext();
+      }, waitMs);
+    };
+    scheduleNext();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
   }, [cfg.visible]);
 
   // Tính cách vui nhộn: lâu lâu (mỗi ~95s) nói 1 câu trêu chọc QC hoặc nhắc nhẹ nếu thiếu token / API key AI
@@ -391,7 +448,7 @@ export function QaPetWidget({
         }
         const msg = QC_QUIPS[quipIdxRef.current % QC_QUIPS.length];
         quipIdxRef.current += 1;
-        setAction("sing");
+        setAction("happy");
         return {
           kind: "quip",
           title: `🐾 ${cfg.name}`,
@@ -421,7 +478,7 @@ export function QaPetWidget({
       // Nếu xuất hiện lỗi mới hoặc lỗi khác lần đã đóng tạm -> bật bong bóng ngay lập tức
       const diag = buildHealthDiagnostic(pulse, next, cfg.name);
       if (diag && dismissedErrFpRef.current !== diag.fp) {
-        setAction("jump");
+        setAction("tired");
         setBubble({
           kind: diag.kind,
           title: diag.title,
@@ -447,6 +504,8 @@ export function QaPetWidget({
 
   const fetchPulse = useCallback(
     async (force = false) => {
+      if (!force && pulseInFlightRef.current) return;
+      pulseInFlightRef.current = true;
       try {
         if (force) setRechecking(true);
         const since = typeof window !== "undefined" ? window.localStorage.getItem(BUGS_LAST_SEEN_KEY) || "" : "";
@@ -454,6 +513,7 @@ export function QaPetWidget({
         if (since) qs.set("since", since);
         if (force) qs.set("force", "true");
         const data = await api<PetPulse>(`/sources/pet-pulse?${qs.toString()}`);
+        pulseRef.current = data;
         setPulse(data);
         onPulseUpdate?.(data);
 
@@ -461,6 +521,7 @@ export function QaPetWidget({
         const st = data.integration_states || {};
         if (st.haraworks === "active") clearStoredApiError("integ:haraworks");
         if (st.gemini === "active" || st.anthropic === "active") clearStoredApiError("integ:ai");
+        if (force) clearTransientDataErrors();
         const curStored = readStoredApiErrors();
         setStoredErrors(curStored);
 
@@ -488,7 +549,7 @@ export function QaPetWidget({
 
         // Ưu tiên cao nhất: thiếu / hết hạn Token, AI Key hoặc lỗi tải dữ liệu (nhắc lại ngay khi vào hệ thống / F5)
         if (diag && dismissedErrFpRef.current !== diag.fp) {
-          setAction("jump");
+          setAction("tired");
           setBubble({
             kind: diag.kind,
             title: diag.title,
@@ -502,7 +563,7 @@ export function QaPetWidget({
         } else if (freshBugs.length > 0) {
           for (const b of freshBugs) alerted.add(`bug:${b.id}`);
           saveStringSet(ALERTED_KEYS_STORAGE, alerted);
-          setAction("jump");
+          setAction("hero");
           setBubble({
             kind: "alert",
             title: `🚨 Bug mới gán chưa check (${freshBugs.length})`,
@@ -522,22 +583,28 @@ export function QaPetWidget({
         } else if (freshMentions.length > 0) {
           for (const m of freshMentions) alerted.add(`mention:${m.id}`);
           saveStringSet(ALERTED_KEYS_STORAGE, alerted);
-          setAction("jump");
+          setAction("hero");
           setBubble({
             kind: "alert",
             title: `💬 Nhắc đến bạn (${freshMentions.length})`,
             text:
               freshMentions.length === 1
-                ? `${freshMentions[0].actor ? `${freshMentions[0].actor}: ` : ""}${freshMentions[0].title || freshMentions[0].content}`.slice(0, 115)
+                ? formatNotiFullText(freshMentions[0].actor, freshMentions[0].title, freshMentions[0].content)
                 : `Có ${freshMentions.length} bình luận nhắc đến bạn trong 30 phút gần đây!`,
-            items: freshMentions.map((m) => ({
-              id: m.id,
-              title: m.title || m.content,
-              subtitle: [m.actor, m.content && m.title ? m.content : ""].filter(Boolean).join(" — "),
-              module: m.module_name,
-              url: m.link,
-              createdAt: m.created_at,
-            })),
+            actor: freshMentions.length === 1 ? freshMentions[0].actor : undefined,
+            items: freshMentions.map((m) => {
+              const full = formatNotiFullText(m.actor, m.title, m.content);
+              const hasDiffTitle = Boolean(m.title && m.content && m.title !== m.content);
+              return {
+                id: m.id,
+                title: hasDiffTitle ? m.title : full,
+                subtitle: hasDiffTitle ? full : "",
+                actor: m.actor,
+                module: m.module_name,
+                url: m.link,
+                createdAt: m.created_at,
+              };
+            }),
           });
         } else if (!diag) {
           setBubble((cur) => (cur && (cur.kind === "integration_error" || cur.kind === "data_error" || cur.kind === "missing_key") ? null : cur));
@@ -546,7 +613,7 @@ export function QaPetWidget({
         const nextStored = readStoredApiErrors();
         setStoredErrors(nextStored);
         const msg = err instanceof Error ? err.message : "Không thể kiểm tra dữ liệu hệ thống";
-        const diag = buildHealthDiagnostic(pulse, nextStored, cfg.name) || {
+        const diag = buildHealthDiagnostic(pulseRef.current, nextStored, cfg.name) || {
           fp: "pulse_unreachable",
           kind: "data_error" as const,
           title: `⚠️ ${cfg.name}: Lỗi kết nối dữ liệu`,
@@ -568,10 +635,11 @@ export function QaPetWidget({
           });
         }
       } finally {
+        pulseInFlightRef.current = false;
         if (force) setRechecking(false);
       }
     },
-    [cfg.alertMentions, cfg.alertUncheckedBug, cfg.name, onPulseUpdate, pulse]
+    [cfg.alertMentions, cfg.alertUncheckedBug, cfg.name, onPulseUpdate]
   );
 
   useEffect(() => {
@@ -603,7 +671,7 @@ export function QaPetWidget({
       fired[fireKey] = true;
       window.localStorage.setItem(FIRED_REM_KEY, JSON.stringify(fired));
       const s = pulse?.daily_summary;
-      setAction("sing");
+      setAction("happy");
       setBubble({
         kind: "report",
         title: `⏰ Báo cáo hằng ngày (${hhmm})`,
@@ -624,6 +692,14 @@ export function QaPetWidget({
 
   const colors = resolvePetColors(cfg);
   const activeDiag = buildHealthDiagnostic(pulse, storedErrors, cfg.name);
+  const displayAction: CatAction =
+    bubble?.kind === "missing_key" || bubble?.kind === "integration_error" || bubble?.kind === "data_error"
+      ? "tired"
+      : bubble?.kind === "alert"
+        ? "hero"
+        : meowFlash || bubble?.kind === "quip"
+          ? "happy"
+          : action;
   if (!cfg.visible && !popup && !activeDiag) return null;
 
   return (
@@ -673,7 +749,7 @@ export function QaPetWidget({
 
               {bubble.text && (
                 <div className="qa-pet-bubble-text" style={{ whiteSpace: "pre-line" }}>
-                  {bubble.text}
+                  {renderTextWithActor(bubble.text, bubble.actor)}
                 </div>
               )}
 
@@ -764,36 +840,50 @@ export function QaPetWidget({
             </div>
           )}
 
-          {/* Bé Mèo QC toàn thân — kéo thả tự do, bấm kêu Meow~ & hiện báo cáo đồng nhất Dashboard */}
+          {/* Bé Mèo QC toàn thân — cử chỉ sinh động theo trạng thái, kéo thả có độ nghiêng vật lý */}
           <div
             ref={stageRef}
-            className={`qa-pet-stage cat-act-${action}${bubble?.kind === "alert" ? " has-alert" : ""}`}
-            title={`${cfg.name} — Kéo để di chuyển · Bấm để nghe Meow~ & xem báo cáo nhanh`}
+            className={`qa-pet-stage cat-act-${displayAction}${bubble?.kind === "alert" ? " has-alert" : ""}${isDragging ? " is-dragging" : ""}${meowFlash ? " is-poked" : ""}`}
             onPointerDown={(e) => {
-              dragRef.current = { startX: e.clientX, startY: e.clientY, ox: offset.x, oy: offset.y, moved: false };
+              dragRef.current = {
+                startX: e.clientX,
+                startY: e.clientY,
+                lastX: e.clientX,
+                ox: offset.x,
+                oy: offset.y,
+                moved: false,
+              };
+              setIsDragging(true);
+              setDragTilt(0);
               (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
             }}
             onPointerMove={(e) => {
               if (!dragRef.current) return;
               const dx = e.clientX - dragRef.current.startX;
               const dy = e.clientY - dragRef.current.startY;
+              const stepX = e.clientX - dragRef.current.lastX;
+              dragRef.current.lastX = e.clientX;
               if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragRef.current.moved = true;
               if (dragRef.current.moved) {
                 setOffset({ x: dragRef.current.ox + dx, y: dragRef.current.oy + dy });
+                setDragTilt(Math.max(-18, Math.min(18, stepX * 1.4)));
               }
             }}
             onPointerUp={() => {
               const wasMoved = dragRef.current?.moved;
               dragRef.current = null;
+              setIsDragging(false);
+              setDragTilt(0);
               if (wasMoved) {
                 try {
                   window.localStorage.setItem(PET_POS_KEY, JSON.stringify(offset));
                 } catch { /* ignore */ }
               } else {
                 playMeow();
+                setPokeKey((k) => k + 1);
                 setMeowFlash(true);
                 setTimeout(() => setMeowFlash(false), 900);
-                setAction((prev) => ACTIONS[(ACTIONS.indexOf(prev) + 1) % ACTIONS.length]);
+                setAction((prev) => IDLE_ACTIONS[(IDLE_ACTIONS.indexOf(prev) + 1) % IDLE_ACTIONS.length]);
                 const s = pulse?.daily_summary;
                 setBubble({
                   kind: "report",
@@ -809,95 +899,71 @@ export function QaPetWidget({
                 });
               }
             }}
+            onPointerCancel={() => {
+              dragRef.current = null;
+              setIsDragging(false);
+              setDragTilt(0);
+            }}
           >
             {meowFlash && (
-              <span
-                style={{
-                  position: "absolute",
-                  top: -14,
-                  left: 0,
-                  fontSize: 11,
-                  fontWeight: 700,
-                  color: colors.accent,
-                  background: "var(--panel)",
-                  border: `1px solid ${colors.ear}`,
-                  borderRadius: 999,
-                  padding: "1px 6px",
-                  pointerEvents: "none",
-                }}
-              >
-                Meow~
-              </span>
+              <>
+                <span key={`h1-${pokeKey}`} className="qa-pet-fx qa-pet-fx-heart1" aria-hidden="true">💕</span>
+                <span key={`h2-${pokeKey}`} className="qa-pet-fx qa-pet-fx-heart2" aria-hidden="true">✨</span>
+              </>
             )}
-            <svg width="82" height="82" viewBox="0 0 80 80" className="qa-pet-svg" aria-hidden="true">
-              {action === "sing" && (
-                <g fill={colors.accent} fontSize="11" fontWeight="700">
-                  <text x="60" y="18" className="cat-note-1">♪</text>
-                  <text x="10" y="20" className="cat-note-2">♫</text>
-                </g>
-              )}
-              {action === "jump" && (
-                <g fill={colors.ear} fontSize="10">
-                  <text x="6" y="22">✦</text>
-                  <text x="66" y="20">✦</text>
-                </g>
-              )}
-              <path className="cat-tail" d="M54 58 Q70 54 67 40 Q65 34 60 37" fill="none" stroke={colors.accent} strokeWidth="4.2" strokeLinecap="round" />
-              <path className="cat-tail" d="M54 58 Q70 54 67 40 Q65 34 60 37" fill="none" stroke={colors.body} strokeWidth="2.4" strokeLinecap="round" />
-              <ellipse cx="40" cy="57" rx="18" ry="15" fill={colors.body} stroke={colors.accent} strokeWidth="2.2" />
-              <ellipse cx="40" cy="59" rx="10" ry="9" fill="#ffffff" opacity="0.65" />
-              <ellipse cx="29" cy="69" rx="5.5" ry="3.6" fill={colors.body} stroke={colors.accent} strokeWidth="2" />
-              <ellipse cx="51" cy="69" rx="5.5" ry="3.6" fill={colors.body} stroke={colors.accent} strokeWidth="2" />
-              <path d="M23 26 L19 10 L34 19 Z" fill={colors.body} stroke={colors.accent} strokeWidth="2.2" strokeLinejoin="round" />
-              <path d="M57 26 L61 10 L46 19 Z" fill={colors.body} stroke={colors.accent} strokeWidth="2.2" strokeLinejoin="round" />
-              <path d="M24 23 L22 14 L31 19 Z" fill={colors.ear} opacity="0.55" />
-              <path d="M56 23 L58 14 L49 19 Z" fill={colors.ear} opacity="0.55" />
-              <ellipse cx="40" cy="31" rx="20" ry="17" fill={colors.body} stroke={colors.accent} strokeWidth="2.2" />
-              <ellipse cx="27" cy="35" rx="3.8" ry="2.2" fill="#fb7185" opacity="0.5" />
-              <ellipse cx="53" cy="35" rx="3.8" ry="2.2" fill="#fb7185" opacity="0.5" />
-              {action === "jump" || action === "sing" ? (
-                <g fill="none" stroke="#1e293b" strokeWidth="2.2" strokeLinecap="round">
-                  <path d="M29 31 Q32 27 35 31" />
-                  <path d="M45 31 Q48 27 51 31" />
-                </g>
-              ) : (
-                <g>
-                  <circle cx="32" cy="30" r="2.8" fill="#1e293b" />
-                  <circle cx="48" cy="30" r="2.8" fill="#1e293b" />
-                  <circle cx="33" cy="29" r="0.9" fill="#ffffff" />
-                  <circle cx="49" cy="29" r="0.9" fill="#ffffff" />
-                </g>
-              )}
-              <polygon points="40,33 37.8,35.5 42.2,35.5" fill={colors.accent} />
-              {action === "sing" ? (
-                <circle cx="40" cy="39.5" r="2.6" fill="#fb7185" stroke={colors.accent} strokeWidth="1.5" />
-              ) : (
-                <path d="M35.5 38 Q40 41.5 44.5 38" fill="none" stroke={colors.accent} strokeWidth="1.8" strokeLinecap="round" />
-              )}
-              <line x1="17" y1="31" x2="24" y2="32" stroke={colors.accent} strokeWidth="1.4" strokeLinecap="round" />
-              <line x1="17" y1="35" x2="24" y2="35" stroke={colors.accent} strokeWidth="1.4" strokeLinecap="round" />
-              <line x1="63" y1="31" x2="56" y2="32" stroke={colors.accent} strokeWidth="1.4" strokeLinecap="round" />
-              <line x1="63" y1="35" x2="56" y2="35" stroke={colors.accent} strokeWidth="1.4" strokeLinecap="round" />
-              {action === "typing" ? (
-                <g>
-                  <rect x="26" y="54" width="28" height="16" rx="2.5" fill="#334155" stroke="#0f172a" strokeWidth="1.5" />
-                  <rect x="28.5" y="56.5" width="23" height="10.5" rx="1.2" fill="#38bdf8" opacity="0.85" />
-                  <rect x="22" y="69" width="36" height="3.5" rx="1.5" fill="#64748b" />
-                  <ellipse cx="32" cy="56" rx="3.8" ry="3" fill={colors.body} stroke={colors.accent} strokeWidth="1.8" className="cat-paw-l" />
-                  <ellipse cx="48" cy="56" rx="3.8" ry="3" fill={colors.body} stroke={colors.accent} strokeWidth="1.8" className="cat-paw-r" />
-                </g>
-              ) : action === "jump" ? (
-                <g>
-                  <ellipse cx="22" cy="48" rx="4" ry="3.2" fill={colors.body} stroke={colors.accent} strokeWidth="1.8" transform="rotate(-35 22 48)" />
-                  <ellipse cx="58" cy="48" rx="4" ry="3.2" fill={colors.body} stroke={colors.accent} strokeWidth="1.8" transform="rotate(35 58 48)" />
-                </g>
-              ) : (
-                <g>
-                  <ellipse cx="30" cy="56" rx="4" ry="3.2" fill={colors.body} stroke={colors.accent} strokeWidth="1.8" />
-                  <ellipse cx="50" cy="56" rx="4" ry="3.2" fill={colors.body} stroke={colors.accent} strokeWidth="1.8" />
-                </g>
-              )}
-            </svg>
+
+            {/* Hạt cử chỉ sinh động theo trạng thái hiện tại */}
+            {displayAction === "typing" && (
+              <>
+                <span className="qa-pet-fx qa-pet-fx-spark1" aria-hidden="true">✦</span>
+                <span className="qa-pet-fx qa-pet-fx-spark2" aria-hidden="true">✨</span>
+              </>
+            )}
+            {displayAction === "coffee" && (
+              <>
+                <span className="qa-pet-fx qa-pet-fx-steam1" aria-hidden="true">~</span>
+                <span className="qa-pet-fx qa-pet-fx-steam2" aria-hidden="true">~</span>
+              </>
+            )}
+            {displayAction === "hero" && (
+              <>
+                <span className="qa-pet-fx qa-pet-fx-spark1" aria-hidden="true">⭐</span>
+                <span className="qa-pet-fx qa-pet-fx-spark2" aria-hidden="true">✨</span>
+              </>
+            )}
+            {displayAction === "sleep" && (
+              <>
+                <span className="qa-pet-fx qa-pet-fx-zzz1" aria-hidden="true">z</span>
+                <span className="qa-pet-fx qa-pet-fx-zzz2" aria-hidden="true">Z</span>
+              </>
+            )}
+            {displayAction === "happy" && (
+              <>
+                <span className="qa-pet-fx qa-pet-fx-note1" aria-hidden="true">♪</span>
+                <span className="qa-pet-fx qa-pet-fx-note2" aria-hidden="true">💛</span>
+              </>
+            )}
+            {displayAction === "tired" && (
+              <span className="qa-pet-fx qa-pet-fx-sweat" aria-hidden="true">💧</span>
+            )}
+
+            <div className="qa-pet-shadow" aria-hidden="true" />
+            <div
+              key={`body-${pokeKey}`}
+              className="qa-pet-body"
+              style={isDragging ? { transform: `rotate(${dragTilt}deg) scale(1.06)`, animation: "none" } : undefined}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={PET_SPRITES[displayAction]}
+                alt={cfg.name}
+                width={88}
+                height={88}
+                draggable={false}
+                className="qa-pet-svg"
+                style={{ width: 88, height: 88, objectFit: "contain", pointerEvents: "none", userSelect: "none" }}
+              />
+            </div>
           </div>
         </div>
       )}
@@ -938,8 +1004,8 @@ export function QaPetWidget({
                       )}
                       {it.createdAt && <span className="muted" style={{ fontSize: 11.5 }}>{formatDateBadge(it.createdAt)}</span>}
                     </div>
-                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{it.title}</div>
-                    {it.subtitle && <div className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>{it.subtitle}</div>}
+                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{renderTextWithActor(it.title, it.actor)}</div>
+                    {it.subtitle && <div className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>{renderTextWithActor(it.subtitle, it.actor)}</div>}
                   </a>
                 );
               })}

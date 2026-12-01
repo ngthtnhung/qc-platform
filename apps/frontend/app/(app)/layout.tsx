@@ -7,6 +7,7 @@ import { api, ApiError, waitJob } from "@/lib/api";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { HelpModal } from "@/components/HelpModal";
 import { QaPetWidget, type HwNotiItem, type PetPulse } from "@/components/QaPetWidget";
+import { ChillMusicWidget, ClockTimerWidget } from "@/components/TopbarTools";
 import { formatDateBadge, getTheme, setTheme } from "@/lib/ui-prefs";
 
 const NAV_GROUPS = [
@@ -14,6 +15,7 @@ const NAV_GROUPS = [
     title: "Không gian làm việc",
     items: [
       { href: "/overview", label: "Tổng quan", tip: "Tổng quan số liệu, To-do list và ghi chú cá nhân" },
+      { href: "/team-dashboard", label: "Tổng quan Team QC", tip: "Dashboard tổng hợp công việc toàn bộ Team QC (Kanban, Gantt, Biểu đồ)" },
       { href: "/lookup", label: "Tra cứu Rule", tip: "Tra cứu rule nguyên văn theo Module, chức năng/luồng ứng dụng và Bug cũ đã hoàn thành" },
       { href: "/sources", label: "Quản lý nguồn rule", tip: "Nạp và quản lý tài liệu BA (.docx), Figma (kèm hình ảnh), Wiki theo Module" },
     ],
@@ -29,9 +31,9 @@ const NAV_GROUPS = [
   {
     title: "Kiểm thử tự động",
     items: [
-      { href: "/environments", label: "Môi trường & Tài khoản", tip: "Quản lý môi trường Staging và tài khoản test" },
-      { href: "/automation", label: "Tác vụ tự động", tip: "Quản lý danh sách tác vụ theo Module (Tự động / Bán tự động / Thủ công), dán codegen sinh script, sửa code & chạy Staging" },
-      { href: "/runners", label: "Runner", tip: "Quản lý Host Runner và Docker Runner" },
+      { href: "/test-cases", label: "Kho Test Case", tip: "Quản lý Test Case theo Module & Cây thư mục, dùng AI sinh Test Case từ Bug / Task Function và sinh Test Script Playwright ánh xạ từng bước" },
+      { href: "/automation", label: "Thực thi & Báo cáo Auto", tip: "Báo cáo theo Module, biểu đồ Pass/Fail, lịch sử Test Runs liên kết Bug/Function, chạy kịch bản trên Staging và đặt lịch" },
+      { href: "/environments", label: "Môi trường & Tài khoản", tip: "Quản lý môi trường Staging và tài khoản test kèm nút đăng nhập tự động" },
     ],
   },
   {
@@ -59,6 +61,7 @@ function Shell({ children }: { children: ReactNode }) {
   const [bellBadgeCount, setBellBadgeCount] = useState(0);
   const [readNotiIds, setReadNotiIds] = useState<Set<string>>(() => new Set());
   const bellWrapRef = useRef<HTMLDivElement | null>(null);
+  const prevLatestBugAtRef = useRef("");
   const [infoOpenHref, setInfoOpenHref] = useState<string | null>(null);
   const [infoHoverHref, setInfoHoverHref] = useState<string | null>(null);
 
@@ -106,6 +109,15 @@ function Shell({ children }: { children: ReactNode }) {
 
   const handlePulseUpdate = useCallback(
     (data: PetPulse) => {
+      if (typeof window !== "undefined") {
+        const bugRev = data.bug_revision || data.latest_bug_at || "";
+        if (bugRev) {
+          if (prevLatestBugAtRef.current && bugRev !== prevLatestBugAtRef.current) {
+            window.dispatchEvent(new CustomEvent("qc:bugs-updated"));
+          }
+          prevLatestBugAtRef.current = bugRev;
+        }
+      }
       setLatestBugAt(data.latest_bug_at);
       if (typeof window !== "undefined") {
         const since = window.localStorage.getItem("qc_bugs_last_seen_at") || "";
@@ -215,6 +227,8 @@ function Shell({ children }: { children: ReactNode }) {
           {currentNav && <span className="muted">/ {currentNav.label}</span>}
         </div>
         <div className="topbar-right">
+          <ClockTimerWidget />
+          <ChillMusicWidget />
           {syncMsg && (
             <span className={`badge ${syncMsg.ok ? "ok" : "bad"}`} title={syncMsg.text}>
               {syncMsg.ok ? "Đã đồng bộ" : "Lỗi đồng bộ"}
@@ -281,6 +295,11 @@ function Shell({ children }: { children: ReactNode }) {
                   ) : (
                     notiItems.map((n) => {
                       const isRead = n.is_read || readNotiIds.has(n.id);
+                      const bodyText = n.content || n.title || "";
+                      const showSeparateTitle = Boolean(n.title && n.content && n.title !== n.content);
+                      const startsWithActor = Boolean(
+                        n.actor && bodyText.toLowerCase().startsWith(n.actor.toLowerCase())
+                      );
                       return (
                         <button
                           key={n.id}
@@ -288,16 +307,43 @@ function Shell({ children }: { children: ReactNode }) {
                           className={`noti-row${isRead ? " is-read" : " is-unread"}`}
                           onClick={() => openNotiItem(n)}
                         >
-                          <div className="row" style={{ justifyContent: "space-between", gap: 6, width: "100%", marginBottom: 2 }}>
-                            <span style={{ fontWeight: 600, fontSize: 12, color: "var(--brand)" }}>
-                              {n.actor || n.module_name}
+                          <div className="row" style={{ justifyContent: "space-between", gap: 6, width: "100%", marginBottom: 3 }}>
+                            <span style={{ fontWeight: 600, fontSize: 11.5, color: "var(--brand)" }}>
+                              {n.module_name || "Haraworks"}
                             </span>
                             <span className="muted" style={{ fontSize: 11 }}>{formatDateBadge(n.created_at)}</span>
                           </div>
-                          {n.title && <div style={{ fontWeight: isRead ? 500 : 600, fontSize: 13, lineHeight: 1.35 }}>{n.title}</div>}
-                          {n.content && (
-                            <div className="muted" style={{ fontSize: 12, lineHeight: 1.35, marginTop: 2 }}>
-                              {n.content}
+                          {showSeparateTitle && (
+                            <div style={{ fontWeight: 600, fontSize: 12.5, lineHeight: 1.35, marginBottom: 2, whiteSpace: "normal", wordBreak: "break-word" }}>
+                              {n.title}
+                            </div>
+                          )}
+                          {bodyText && (
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                lineHeight: 1.45,
+                                fontWeight: isRead ? 400 : 500,
+                                whiteSpace: "normal",
+                                wordBreak: "break-word",
+                                width: "100%",
+                                textAlign: "left",
+                              }}
+                            >
+                              {n.actor ? (
+                                startsWithActor ? (
+                                  <>
+                                    <strong className="noti-actor-name">{bodyText.slice(0, n.actor.length)}</strong>
+                                    {bodyText.slice(n.actor.length)}
+                                  </>
+                                ) : (
+                                  <>
+                                    <strong className="noti-actor-name">{n.actor}</strong> {bodyText}
+                                  </>
+                                )
+                              ) : (
+                                bodyText
+                              )}
                             </div>
                           )}
                         </button>
@@ -339,39 +385,39 @@ function Shell({ children }: { children: ReactNode }) {
                       className={isActive ? "active" : ""}
                       style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}
                     >
-                      <span className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{n.label}</span>
-                        {isActive && (
-                          <span
-                            className="nav-info-wrap"
-                            onMouseEnter={() => setInfoHoverHref(n.href)}
-                            onMouseLeave={() => setInfoHoverHref((cur) => (cur === n.href ? null : cur))}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setInfoOpenHref((cur) => (cur === n.href ? null : n.href));
-                            }}
-                          >
-                            <span
-                              className="nav-info-circle"
-                              role="button"
-                              tabIndex={0}
-                              aria-label={`Giải thích menu ${n.label}`}
-                            >
-                              i
-                            </span>
-                            {infoShowing && (
-                              <span className="nav-info-popover" role="tooltip" onClick={(e) => e.stopPropagation()}>
-                                <strong>{n.label}</strong>
-                                <span>{n.tip}</span>
-                              </span>
-                            )}
-                          </span>
-                        )}
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: 1 }}>
+                        {n.label}
                       </span>
-                      {showBugDot && (
-                        <span className="nav-red-badge">{newBugsCount > 99 ? "99+" : newBugsCount}</span>
-                      )}
+                      <span className="row" style={{ gap: 5, flexShrink: 0, flexWrap: "nowrap" }}>
+                        {showBugDot && (
+                          <span className="nav-red-badge">{newBugsCount > 99 ? "99+" : newBugsCount}</span>
+                        )}
+                        <span
+                          className={`nav-info-wrap${infoShowing ? " is-open" : ""}`}
+                          onMouseEnter={() => setInfoHoverHref(n.href)}
+                          onMouseLeave={() => setInfoHoverHref((cur) => (cur === n.href ? null : cur))}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setInfoOpenHref((cur) => (cur === n.href ? null : n.href));
+                          }}
+                        >
+                          <span
+                            className="nav-info-circle"
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`Giải thích menu ${n.label}`}
+                          >
+                            i
+                          </span>
+                          {infoShowing && (
+                            <span className="nav-info-popover" role="tooltip" onClick={(e) => e.stopPropagation()}>
+                              <strong>{n.label}</strong>
+                              <span>{n.tip}</span>
+                            </span>
+                          )}
+                        </span>
+                      </span>
                     </Link>
                   </div>
                 );

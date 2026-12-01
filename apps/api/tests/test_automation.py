@@ -351,3 +351,35 @@ def test_runner_downloads_only_files_listed_in_execution_params(qc, staging, ses
     _, stranger = _runner(qc, "rother")
     assert stranger.get(f"/api/v1/runner/executions/{ex_id}/files/{fid}").status_code == 404  # runner khác không lấy được
     assert session.scalars(select(AuditLog).where(AuditLog.action == "RUNNER_FILE_DOWNLOAD")).all()
+
+
+def test_runner_live_frame_streaming_lifecycle(qc, staging):
+    t = qc.post("/api/v1/automation/tasks", json=_task_body()).json()
+    _approve(qc, t["id"])
+    ex_id = qc.post(f"/api/v1/automation/tasks/{t['id']}/run", json={}).json()["executions"][0]["id"]
+    _, rc = _runner(qc, "rlive")
+
+    # Chưa có khung hình nào -> 204 No Content
+    empty = qc.get(f"/api/v1/automation/executions/{ex_id}/live-frame")
+    assert empty.status_code == 204
+
+    assert rc.post("/api/v1/runner/claim").json()["job"]["execution_id"] == ex_id
+    rc.post(f"/api/v1/runner/executions/{ex_id}/start")
+
+    jpeg = b"\xff\xd8\xff\xe0" + b"frame-bytes" * 8
+    up = rc.post(
+        f"/api/v1/runner/executions/{ex_id}/live-frame",
+        content=jpeg,
+        headers={"Content-Type": "image/jpeg", "X-Page-Url": "https%3A%2F%2Fstaging.example.com%2Flist"},
+    )
+    assert up.status_code == 204
+
+    res = qc.get(f"/api/v1/automation/executions/{ex_id}/live-frame")
+    assert res.status_code == 200
+    assert res.content == jpeg
+    assert res.headers["content-type"] == "image/jpeg"
+    assert res.headers["x-page-url"] == "https://staging.example.com/list"
+    etag = res.headers["etag"]
+
+    not_mod = qc.get(f"/api/v1/automation/executions/{ex_id}/live-frame", headers={"If-None-Match": etag})
+    assert not_mod.status_code == 304

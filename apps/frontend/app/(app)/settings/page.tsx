@@ -432,6 +432,23 @@ function SettingsContent() {
                 {petMsg && <span className="badge ok">{petMsg}</span>}
               </div>
 
+              <div className="row" style={{ gap: 12, flexWrap: "wrap", padding: "8px 12px", borderRadius: 10, background: "var(--panel-alt)", border: "1px solid var(--line)" }}>
+                {[
+                  { src: "/pet/cat-laptop.png", title: "Làm việc" },
+                  { src: "/pet/cat-coffee.png", title: "Cà phê" },
+                  { src: "/pet/cat-hero.png", title: "Cảnh báo bug" },
+                  { src: "/pet/cat-fish.png", title: "Vui vẻ" },
+                  { src: "/pet/cat-sleep.png", title: "Thư giãn" },
+                  { src: "/pet/cat-tired.png", title: "Thiếu/lỗi token" },
+                ].map((sp) => (
+                  <div key={sp.src} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={sp.src} alt={sp.title} width={48} height={48} style={{ objectFit: "contain" }} />
+                    <span className="muted" style={{ fontSize: 11 }}>{sp.title}</span>
+                  </div>
+                ))}
+              </div>
+
               {/* Helper: cập nhật & áp dụng NGAY LẬP TỨC không cần bấm thêm nút */}
               {(() => {
                 const applyPet = (patch: Partial<PetConfig>) => {

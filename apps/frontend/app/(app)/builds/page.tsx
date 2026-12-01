@@ -1,8 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type BuildItem } from "@/lib/api";
-import { FilterPanel, FilterToolbar, NumberedPagination } from "@/components/ListControls";
+import {
+  CreatedDateFilter,
+  expandModuleSelection,
+  FilterPanel,
+  FilterToolbar,
+  MultiSelect,
+  NumberedPagination,
+  withDv5sOption,
+} from "@/components/ListControls";
 import { TaskDrawer, TaskRowCard, type DrawerTask } from "@/components/TaskDrawer";
 
 const PAGE_SIZE = 50;
@@ -12,13 +20,15 @@ export default function BuildsPage() {
   const [sort, setSort] = useState("created");
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // 6 bộ lọc giống bản cũ
   const [team, setTeam] = useState("");
   const [kind, setKind] = useState("");
-  const [status, setStatus] = useState("");
+  const [modules, setModules] = useState<string[]>([]);
+  const [statuses, setStatuses] = useState<string[]>([]);
   const [closed, setClosed] = useState("");
-  const [assignee, setAssignee] = useState("");
-  const [year, setYear] = useState("");
+  const [assignees, setAssignees] = useState<string[]>([]);
+  const [dateRange, setDateRange] = useState("week");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
 
   const [page, setPage] = useState(1);
   const [data, setData] = useState<{
@@ -32,10 +42,35 @@ export default function BuildsPage() {
   }>({ total: 0, items: [], teams: [], modules: [], assignees: [], statuses: {}, years: [] });
   const [selected, setSelected] = useState<DrawerTask | null>(null);
 
-  const activeFilters = [team, kind, status, closed, assignee, year].filter(Boolean).length;
+  const moduleOptions = useMemo(() => withDv5sOption(data.modules || []), [data.modules]);
+  const statusOptions = useMemo(
+    () => Object.entries(data.statuses || {}).map(([k, v]) => ({ value: k, label: v })),
+    [data.statuses],
+  );
+  const assigneeOptions = useMemo(
+    () => (data.assignees || []).map((a) => ({ value: a, label: a })),
+    [data.assignees],
+  );
+
+  const activeFilters =
+    (team ? 1 : 0) +
+    (kind ? 1 : 0) +
+    (modules.length ? 1 : 0) +
+    (statuses.length ? 1 : 0) +
+    (closed ? 1 : 0) +
+    (assignees.length ? 1 : 0) +
+    (dateRange !== "week" || dateFrom || dateTo ? 1 : 0);
 
   function clearFilters() {
-    setTeam(""); setKind(""); setStatus(""); setClosed(""); setAssignee(""); setYear("");
+    setTeam("");
+    setKind("");
+    setModules([]);
+    setStatuses([]);
+    setClosed("");
+    setAssignees([]);
+    setDateRange("week");
+    setDateFrom("");
+    setDateTo("");
     setPage(1);
   }
 
@@ -45,14 +80,21 @@ export default function BuildsPage() {
     if (q.trim()) p.set("q", q.trim());
     if (team) p.set("team", team);
     if (kind) p.set("kind", kind);
-    if (status !== "") p.set("status", status);
+    const expandedMods = expandModuleSelection(modules);
+    if (expandedMods.length) p.set("module", expandedMods.join(","));
+    if (statuses.length) p.set("status", statuses.join(","));
     if (closed) p.set("closed", closed);
-    if (assignee) p.set("assignee", assignee);
-    if (year) p.set("year", year);
+    if (assignees.length) p.set("assignee", assignees.join(","));
+    if (dateFrom || dateTo) {
+      if (dateFrom) p.set("date_from", dateFrom);
+      if (dateTo) p.set("date_to", dateTo);
+    } else if (dateRange && dateRange !== "custom") {
+      p.set("date_range", dateRange);
+    }
     api<typeof data>(`/sources/builds?${p.toString()}`)
       .then((res) => { setLoadErr(""); setData(res); })
       .catch((err) => setLoadErr(err instanceof Error ? err.message : "Không tải được Theo dõi Build"));
-  }, [q, sort, team, kind, status, closed, assignee, year, page]);
+  }, [q, sort, team, kind, modules, statuses, closed, assignees, dateRange, dateFrom, dateTo, page]);
 
   useEffect(load, [load]);
   useEffect(() => {
@@ -104,14 +146,24 @@ export default function BuildsPage() {
             </select>
           </div>
           <div>
-            <label>Trạng thái</label>
-            <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {Object.entries(data.statuses || {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
+            <label>Module</label>
+            <MultiSelect
+              options={moduleOptions}
+              value={modules}
+              onChange={(v) => { setModules(v); setPage(1); }}
+              autoExpandDv5s
+            />
           </div>
           <div>
-            <label>Mở / đóng</label>
+            <label>Trạng thái</label>
+            <MultiSelect
+              options={statusOptions}
+              value={statuses}
+              onChange={(v) => { setStatuses(v); setPage(1); }}
+            />
+          </div>
+          <div>
+            <label>Đóng / Mở</label>
             <select value={closed} onChange={(e) => { setClosed(e.target.value); setPage(1); }}>
               <option value="">Tất cả</option>
               <option value="open">Đang mở</option>
@@ -120,28 +172,33 @@ export default function BuildsPage() {
           </div>
           <div>
             <label>Người thực hiện</label>
-            <select value={assignee} onChange={(e) => { setAssignee(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {(data.assignees || []).map((a) => <option key={a} value={a}>{a}</option>)}
-            </select>
+            <MultiSelect
+              options={assigneeOptions}
+              value={assignees}
+              onChange={(v) => { setAssignees(v); setPage(1); }}
+            />
           </div>
           <div>
-            <label>Năm</label>
-            <select value={year} onChange={(e) => { setYear(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {(data.years || []).map((y) => <option key={y} value={y}>{y}</option>)}
-            </select>
+            <label>Thời gian tạo</label>
+            <CreatedDateFilter
+              dateRange={dateRange}
+              onDateRange={(v) => { setDateRange(v); setPage(1); }}
+              dateFrom={dateFrom}
+              onDateFrom={(v) => { setDateFrom(v); setPage(1); }}
+              dateTo={dateTo}
+              onDateTo={(v) => { setDateTo(v); setPage(1); }}
+              years={data.years}
+            />
           </div>
         </FilterPanel>
 
-        <div className="bh-list-head">
+        <div className="bh-list-head no-approver has-deadline">
           <span>Module</span>
           <span />
           <span>Tên đợt Build</span>
           <span>Trạng thái</span>
-          <span>Người duyệt</span>
           <span>Người thực hiện</span>
-          <span className="bh-date">Ngày tạo</span>
+          <span className="bh-date">Hạn</span>
         </div>
 
         <div className="bh-list">
@@ -155,9 +212,12 @@ export default function BuildsPage() {
               title={b.title}
               statusCode={b.status_code}
               statusLabel={b.status || "Mới"}
-              approver={b.approver}
               assignee={b.assignee}
               date={b.created_at}
+              planStartAt={b.plan_start_at}
+              planEndAt={b.plan_end_at}
+              hideApprover
+              showDeadline
               closed={b.closed}
               onClick={() =>
                 setSelected({
@@ -170,8 +230,11 @@ export default function BuildsPage() {
                   sourceTeam: b.source_team,
                   sourceFunction: b.source_function,
                   kindLabel: b.kind_label,
+                  statusCode: b.status_code,
                   statusLabel: b.status,
+                  priority: b.priority,
                   priorityLabel: b.priority_label,
+                  createdBy: b.created_by,
                   assignee: b.assignee,
                   approver: b.approver,
                   createdAt: b.created_at,

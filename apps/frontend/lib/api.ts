@@ -47,15 +47,46 @@ export type ApiErrorEventDetail = {
 };
 
 export const ACTIVE_ERRORS_STORAGE_KEY = "qc_pet_active_errors";
+const DATA_LOAD_ERROR_TTL_MS = 5 * 60_000;
 const NON_SESSION_AUTH_CODES = new Set(["HARAWORKS_AUTH", "AI_AUTH", "FIGMA_AUTH", "INVALID_CREDENTIALS"]);
 const TOKEN_OR_KEY_CODES = new Set(["NO_COOKIE", "HARAWORKS_AUTH", "NO_AI_PROVIDER", "AI_AUTH", "FIGMA_AUTH"]);
+
+function isIgnoredPetDataPath(path: string): boolean {
+  const clean = (path || "").split("?")[0];
+  return (
+    clean.startsWith("/ai/") ||
+    clean.startsWith("/jobs/") ||
+    clean.startsWith("/automation/executions/") ||
+    clean.startsWith("/automation/runners")
+  );
+}
 
 export function readStoredApiErrors(): Record<string, ApiErrorEventDetail> {
   if (typeof window === "undefined") return {};
   try {
     const raw = window.localStorage.getItem(ACTIVE_ERRORS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, ApiErrorEventDetail>) : {};
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, ApiErrorEventDetail> = {};
+    const now = Date.now();
+    let pruned = false;
+    for (const [k, v] of Object.entries(parsed as Record<string, ApiErrorEventDetail>)) {
+      const candidatePath = v?.path || (k.startsWith("data:") ? k.slice(5) : "");
+      if (k.startsWith("data:") && isIgnoredPetDataPath(candidatePath)) {
+        pruned = true;
+        continue;
+      }
+      if (v?.category === "data_load") {
+        const ts = Date.parse(v.at || "");
+        if (!Number.isNaN(ts) && now - ts > DATA_LOAD_ERROR_TTL_MS) {
+          pruned = true;
+          continue;
+        }
+      }
+      out[k] = v;
+    }
+    if (pruned) writeStoredApiErrors(out);
+    return out;
   } catch {
     return {};
   }
@@ -90,12 +121,42 @@ export function clearStoredApiError(keyOrPath: string): void {
   if (changed) writeStoredApiErrors(cur);
 }
 
-export function emitApiError(info: { status: number; code: string; message: string; path: string }): void {
+function clearNetworkErrors(): void {
   if (typeof window === "undefined") return;
-  const { status, code, message, path } = info;
+  const cur = readStoredApiErrors();
+  let changed = false;
+  for (const [k, v] of Object.entries(cur)) {
+    if (v?.code === "NETWORK_ERROR" || v?.status === 0) {
+      delete cur[k];
+      changed = true;
+    }
+  }
+  if (changed) writeStoredApiErrors(cur);
+}
+
+export function clearTransientDataErrors(): void {
+  if (typeof window === "undefined") return;
+  const cur = readStoredApiErrors();
+  let changed = false;
+  for (const [k, v] of Object.entries(cur)) {
+    if (v?.category === "data_load") {
+      delete cur[k];
+      changed = true;
+    }
+  }
+  if (changed) writeStoredApiErrors(cur);
+}
+
+export function emitApiError(info: { status: number; code: string; message: string; path: string; method?: string }): void {
+  if (typeof window === "undefined") return;
+  const { status, code, message, path, method } = info;
   if (path.startsWith("/auth/")) return;
   const isTokenErr = TOKEN_OR_KEY_CODES.has(code);
-  const isDataLoadErr = status === 0 || status >= 500 || code === "HARAWORKS_ERROR" || code === "AI_UNAVAILABLE" || code === "SYNC_FAILED";
+  const isReadMethod = !method || method === "GET";
+  const isDataLoadErr =
+    !isIgnoredPetDataPath(path) &&
+    isReadMethod &&
+    (status === 0 || status >= 500 || code === "HARAWORKS_ERROR" || code === "SYNC_FAILED");
   if (!isTokenErr && !isDataLoadErr) return;
   const category: ApiErrorCategory = isTokenErr ? "token_or_key" : "data_load";
   const detail: ApiErrorEventDetail = {
@@ -120,6 +181,7 @@ function emitApiSuccess(path: string, method: string): void {
   if (method !== "GET" || path.startsWith("/auth/")) return;
   const basePath = path.split("?")[0] || path;
   clearStoredApiError(basePath);
+  clearNetworkErrors();
   try {
     window.dispatchEvent(new CustomEvent<{ path: string }>("qc:api-success", { detail: { path: basePath } }));
   } catch { /* ignore */ }
@@ -209,7 +271,7 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   try {
     res = await doFetch();
   } catch (e) {
-    emitApiError({ status: 0, code: "NETWORK_ERROR", message: "Không kết nối được máy chủ API.", path });
+    emitApiError({ status: 0, code: "NETWORK_ERROR", message: "Không kết nối được máy chủ API.", path, method });
     throw e;
   }
   const isAuthCall = path.startsWith("/auth/login") || path.startsWith("/auth/refresh");
@@ -219,13 +281,13 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
       if (!NON_SESSION_AUTH_CODES.has(firstErr.code) && (await tryRefresh())) {
         res = await doFetch();
       } else {
-        emitApiError({ status: firstErr.status, code: firstErr.code, message: firstErr.message, path });
+        emitApiError({ status: firstErr.status, code: firstErr.code, message: firstErr.message, path, method });
         throw firstErr;
       }
     }
     if (!res.ok) {
       const err = await parseError(res);
-      emitApiError({ status: err.status, code: err.code, message: err.message, path });
+      emitApiError({ status: err.status, code: err.code, message: err.message, path, method });
       throw err;
     }
   }
@@ -288,10 +350,22 @@ export type RuleDetail = {
   }[];
   references: { id: string; quote: string; stance: string; locator: Record<string, string>; validation_status: string; source_title: string; source_version: string }[];
 };
+export type BugAdditionalInfo = {
+  customer?: string;
+  app_module?: string;
+  platform?: string;
+  classification?: string;
+  severity?: string;
+};
 export type BugItem = {
-  id: string; external_id: string; source: string; title: string; status: number | null; status_label: string;
+  id: string; external_id: string; source: string; title: string; description?: string; status: number | null; status_label: string;
+  closed?: boolean;
   priority?: number | null; priority_label: string;
-  classification: string; module_code: string; project?: string; created_at_ext: string | null; assignee: string; approver: string; url: string;
+  classification: string; module_code: string; project?: string;
+  created_at_ext: string | null; updated_at_ext?: string | null;
+  plan_start_at?: string; plan_end_at?: string;
+  created_by?: string; assignee: string; approver: string; url: string;
+  additional_info?: BugAdditionalInfo;
 };
 export type Environment = { id: string; code: string; name: string; type: string; base_url: string; org_identifier: string; requires_org_confirmation: boolean; is_active: boolean };
 export type AccountRoute = { label?: string; url: string };
@@ -328,9 +402,43 @@ export type DataPolicy = {
   seed_note?: string;
 };
 export type AutomationMode = "AUTO" | "SEMI_AUTO" | "MANUAL";
+export type TestStep = {
+  step_no: number;
+  action: string;
+  test_data?: string;
+  expected_result?: string;
+};
+export type CaseSourceRef = {
+  kind?: string;
+  external_id?: string;
+  title?: string;
+  url?: string;
+};
+export type TestFolder = {
+  id: string;
+  name: string;
+  module_code: string;
+  parent_id: string | null;
+  sort_order: number;
+  created_at?: string | null;
+};
+export type LastFailedExecution = {
+  id: string;
+  error: string;
+  failed_step?: string;
+  steps: { name: string; status: string; ms: number; error: string }[];
+  log_tail: string[];
+  finished_at?: string | null;
+};
 export type AutoTask = {
   id: string;
   name: string;
+  case_code?: string;
+  case_type?: string;
+  priority?: "critical" | "high" | "medium" | "low" | string;
+  section?: string;
+  folder_id?: string | null;
+  sort_order?: number;
   module_code: string;
   flow: string;
   flow_code?: string;
@@ -341,6 +449,8 @@ export type AutoTask = {
   start_url: string;
   writes: boolean;
   steps: string[];
+  test_steps?: TestStep[];
+  source?: CaseSourceRef;
   required_roles: string[];
   rule_keys?: string[];
   preconditions?: string[];
@@ -348,14 +458,25 @@ export type AutoTask = {
   expected_criteria?: ExpectedCriterion[];
   manual_checklist?: string[];
   created_at?: string;
+  updated_at?: string;
+  script_updated_at?: string | null;
   params: TaskParam[];
+  has_script?: boolean;
   runnable: boolean;
   approved_version: number | null;
-  versions: { id: string; version_no: number; status: string; origin: string; sha256: string; created_at?: string }[];
+  latest_version?: number | null;
+  last_failed_execution?: LastFailedExecution | null;
+  versions: { id: string; version_no: number; status: string; origin: string; sha256: string; note?: string; created_at?: string }[];
 };
 export type Execution = {
   id: string;
   task_id: string;
+  case_code?: string;
+  task_name?: string;
+  module_code?: string;
+  source?: CaseSourceRef;
+  account_id?: string;
+  account_name?: string;
   status: string;
   attempt: number;
   runner_id: string | null;
@@ -364,14 +485,90 @@ export type Execution = {
   duration_ms: number | null;
   batch_id: string;
   queued_at: string;
+  started_at?: string | null;
   finished_at: string | null;
+  is_login_run?: boolean;
+  login_target_url?: string;
 };
 export type ExecutionDetail = Execution & {
+  params?: Record<string, string>;
   steps: { name: string; status: string; ms: number; error: string }[];
   log: string[];
   artifacts: { id: string; kind: string; file_id: string }[];
+  online_runners_count?: number;
+  has_host_runner_online?: boolean;
 };
-export type RunnerRow = { id: string; name: string; type: string; capabilities: string[]; status: string; last_heartbeat_at: string | null; revoked: boolean; token?: string };
+export type ActiveSourceBar = {
+  execution_id: string;
+  status: string;
+  passed: number;
+  failed: number;
+  duration_ms: number;
+  at: string;
+};
+export type ActiveSourceCard = {
+  source_code: string;
+  display_code: string;
+  module_name: string;
+  status: "passed" | "failed" | "running" | "idle";
+  total_runs: number;
+  passed_runs: number;
+  failed_runs: number;
+  case_count: number;
+  runnable_count: number;
+  avg_duration_ms: number;
+  last_duration_ms: number;
+  last_run_at: string | null;
+  bars: ActiveSourceBar[];
+};
+export type AutomationOverview = {
+  metrics: {
+    total_cases: number;
+    auto_ready_cases: number;
+    manual_cases: number;
+    coverage_pct: number;
+    total_runs: number;
+    passed_runs: number;
+    failed_runs: number;
+    active_runs: number;
+    pass_rate_pct: number;
+    avg_duration_ms: number;
+    online_runners: number;
+    online_host_runners?: number;
+    online_docker_runners?: number;
+    total_runners: number;
+  };
+  active_sources: ActiveSourceCard[];
+  recent_runs: Execution[];
+};
+export type ModuleInfo = {
+  code: string;
+  name: string;
+  cluster?: string;
+  flows?: unknown[];
+  subsystem_slug?: string;
+  standard_roles?: string[];
+  locator_context?: string;
+  has_locator_context?: boolean;
+};
+export type TestCaseDraft = {
+  selected?: boolean;
+  title: string;
+  module_code: string;
+  section: string;
+  flow_code: string;
+  case_type: string;
+  priority: "critical" | "high" | "medium" | "low";
+  automation_mode: AutomationMode;
+  required_roles: string[];
+  writes: boolean;
+  preconditions: string[];
+  test_steps: TestStep[];
+  expected_criteria: ExpectedCriterion[];
+  cited_rules?: string[];
+  source: CaseSourceRef;
+};
+export type RunnerRow = { id: string; name: string; type: string; capabilities: string[]; status: string; last_heartbeat_at: string | null; online?: boolean; revoked: boolean; token?: string };
 
 export type Highlight = { start: number; end: number; term: string };
 export type Citation = {
@@ -394,8 +591,10 @@ export type TaskFunctionItem = {
   team: string; project: string; module: string;
   status?: number | null; status_label?: string; closed?: boolean;
   priority?: number | null; priority_label?: string;
-  assignee?: string; approver?: string;
-  platform: string; customer: string; build_number: string; url: string; created_at: string; updated_at?: string;
+  created_by?: string; assignee?: string; approver?: string;
+  platform: string; customer: string; build_number: string;
+  plan_start_at?: string; plan_end_at?: string;
+  url: string; created_at: string; updated_at?: string;
 };
 export type BuildItem = {
   id: string; build_id: string; title: string; note: string;
@@ -404,8 +603,10 @@ export type BuildItem = {
   source_function?: { id: string; title: string; url: string } | null;
   module: string; status_code?: number | null; status: string; closed?: boolean;
   priority?: number | null; priority_label?: string;
-  assignee?: string; approver?: string;
-  version: string; platform: string; parent_task: string; linked_count?: number; url: string;
+  created_by?: string; assignee?: string; approver?: string;
+  version: string; platform: string; parent_task: string; linked_count?: number;
+  plan_start_at?: string; plan_end_at?: string;
+  url: string;
   created_at: string; updated_at: string;
 };
 export type IntegrationStatus = {

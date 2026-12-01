@@ -18,6 +18,8 @@ const fakeApi = () => {
   const api = {
     credentials: vi.fn(async () => (calls.push("credentials"), { username: "nv", password: "pw" })),
     start: vi.fn(async () => void calls.push("start")),
+    progress: vi.fn(async () => {}),
+    liveFrame: vi.fn(async () => {}),
     files: vi.fn(async () => [] as { key: string; file_id: string; name: string; size: number; mime: string }[]),
     downloadFile: vi.fn(async () => new Uint8Array([1, 2, 3])),
     report: vi.fn(async (_id: string, _body: unknown) => (calls.push("report"), { status: "PASSED" })),
@@ -33,7 +35,7 @@ describe("handleJob", () => {
     const browser: BrowserFactory = async (_j, _c, pw) => (seen.push(pw), fakeBrowser()(_j, _c, pw));
     const r = await handleJob(api, mkJob("await step('a', async () => {});"), cfg, browser, () => {});
     expect(r?.status).toBe("PASSED");
-    expect(calls).toEqual(["credentials", "start", "report"]);
+    expect(calls).toEqual(["start", "credentials", "report"]);
     expect(seen).toEqual(["pw"]);
     expect(JSON.stringify(mocks.report.mock.calls)).not.toContain("pw");
   });
@@ -43,7 +45,7 @@ describe("handleJob", () => {
     const closed = { n: 0 };
     const r = await handleJob(api, mkJob("assert(false, 'x')"), cfg, fakeBrowser(closed), () => {});
     expect(r?.status).toBe("FAILED");
-    expect(calls).toEqual(["credentials", "start", "report", "artifact"]);
+    expect(calls).toEqual(["start", "credentials", "artifact", "report"]);
     expect(closed.n).toBe(1);
   });
 
@@ -66,6 +68,19 @@ describe("handleJob", () => {
     const { api, calls } = fakeApi();
     await handleJob(api, mkJob("await step('a', async () => {});"), { ...cfg, skipLogin: true }, fakeBrowser(), () => {});
     expect(calls).not.toContain("credentials");
+  });
+
+  it("chuyển tiếp khung hình liveFrame không làm gián đoạn job dù upload lỗi", async () => {
+    const { api, mocks } = fakeApi();
+    mocks.liveFrame.mockRejectedValueOnce(new Error("tạm mất mạng"));
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff]);
+    const browser: BrowserFactory = async (_j, _c, _pw, _onLog, onFrame) => {
+      onFrame?.(jpeg, "https://staging.example.com/home");
+      return { page: {}, screenshot: async () => null, close: async () => {} };
+    };
+    const r = await handleJob(api, mkJob("await step('a', async () => {});"), cfg, browser, () => {});
+    expect(r?.status).toBe("PASSED");
+    expect(mocks.liveFrame).toHaveBeenCalledWith("e1", jpeg, "https://staging.example.com/home");
   });
 });
 

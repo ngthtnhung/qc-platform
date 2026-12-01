@@ -13,7 +13,7 @@ import vm from "node:vm";
 
 export const TIMEOUT_MS = 120_000;
 
-export type StepResult = { name: string; status: "PASS" | "FAIL"; ms: number; error?: string };
+export type StepResult = { name: string; status: "RUNNING" | "PASS" | "FAIL"; ms: number; error?: string };
 export type RunResult = { status: "PASSED" | "FAILED"; steps: StepResult[]; log: string[]; error: string; duration_ms: number; sha256: string };
 export type Param = { key: string; value: string; auto?: boolean; fallback?: "first" | "random" };
 
@@ -64,6 +64,7 @@ export async function runScript(opts: {
   files?: Record<string, string[]>;
   testPrefix?: string;
   timeoutMs?: number;
+  onProgress?: (snap: { steps: StepResult[]; newLogs: string[] }) => void;
 }): Promise<RunResult> {
   const sha = sha256Hex(opts.script);
   if (sha !== opts.expectedSha256) throw new ShaMismatchError("Mã băm code không khớp bản đã duyệt, từ chối chạy");
@@ -73,15 +74,30 @@ export async function runScript(opts: {
   const files = opts.files ?? {};
   const meta = Object.fromEntries((opts.paramMeta ?? []).map((p) => [p.key, p]));
   const started = Date.now();
+  const emit = (newLogs: string[] = []) => {
+    try {
+      opts.onProgress?.({ steps: steps.map((s) => ({ ...s })), newLogs });
+    } catch {
+      // ignore progress callback error
+    }
+  };
 
   const step = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
     const t = Date.now();
+    const item: StepResult = { name, status: "RUNNING", ms: 0 };
+    steps.push(item);
+    emit();
     try {
       const r = await fn();
-      steps.push({ name, status: "PASS", ms: Date.now() - t });
+      item.status = "PASS";
+      item.ms = Date.now() - t;
+      emit();
       return r;
     } catch (e) {
-      steps.push({ name, status: "FAIL", ms: Date.now() - t, error: brief(e) });
+      item.status = "FAIL";
+      item.ms = Date.now() - t;
+      item.error = brief(e);
+      emit();
       throw e;
     }
   };
@@ -94,7 +110,11 @@ export async function runScript(opts: {
     startUrl: opts.startUrl,
     testPrefix: opts.testPrefix ?? "[AI TEST]",
     params: opts.params,
-    log: (...a: unknown[]) => void log.push(a.join(" ")),
+    log: (...a: unknown[]) => {
+      const line = a.map((x) => (typeof x === "string" ? x : String(x))).join(" ");
+      log.push(line);
+      emit([line]);
+    },
     has,
     val: (key: string, dflt = "") => (has(key) ? String(opts.params[key]).trim() : dflt),
     list: (key: string) => splitList(opts.params[key]),

@@ -16,6 +16,7 @@ x-api-env: &api-env
   S3_BUCKET: ${S3_BUCKET:-}
   S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
   S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+  RUNNER_BOOTSTRAP_SECRET: ${RUNNER_BOOTSTRAP_SECRET:-}
 
 x-api-build: &api-build
   context: ../..
@@ -119,7 +120,6 @@ services:
     restart: unless-stopped
 
   runner-docker:
-    profiles: ["runner"]
     build:
       context: ../..
       dockerfile: apps/runner-agent/Dockerfile
@@ -127,9 +127,14 @@ services:
       QC_SERVER_URL: http://api:8000
       RUNNER_ALLOW_HTTP: "1"  # chỉ vì api nằm trong mạng nội bộ Docker Compose; runner ngoài compose phải dùng https
       RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      RUNNER_BOOTSTRAP_SECRET: ${RUNNER_BOOTSTRAP_SECRET:-}
+      RUNNER_NAME: docker-chromium-1
+      RUNNER_TYPE: docker
+      RUNNER_HEADLESS: "1"
+      RUNNER_CONCURRENCY: "3"
       RUNNER_SKIP_LOGIN: ${RUNNER_SKIP_LOGIN:-}  # CHỈ để kiểm thử giao thức trên máy dev; để trống ở môi trường thật
     # Chromium trong Docker cần --ipc=host hoặc shm lớn hơn; không mount docker.sock, không privileged
-    shm_size: "1gb"
+    shm_size: "2gb"
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     depends_on:

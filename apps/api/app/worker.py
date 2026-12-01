@@ -6,9 +6,14 @@ Mọi sản phẩm AI sinh ra trong worker PHẢI đi qua `approvals.create_ai_s
 """
 from __future__ import annotations
 
+import logging
+
 from celery import Celery
 
 from app.core.config import get_settings
+from app.core.errors import AppError
+
+logger = logging.getLogger(__name__)
 
 _s = get_settings()
 celery_app = Celery("qc", broker=_s.redis_url, backend=_s.redis_url)
@@ -20,6 +25,7 @@ celery_app.conf.update(
     timezone="UTC",
     beat_schedule={
         "run-due-schedules": {"task": "automation.run_due_schedules", "schedule": 60.0},
+        "sync-haraworks-bugs": {"task": "sync.scheduled", "schedule": 60.0, "args": ("sync_bugs",)},
         "sync-haraworks-all": {"task": "sync.scheduled", "schedule": float(_s.haraworks_sync_seconds), "args": ("sync_all",)},
     },
 )
@@ -73,5 +79,15 @@ def scheduled_sync_task(kind: str) -> dict:
         out = HANDLERS[kind](s, SYSTEM_PRINCIPAL, {})
         s.commit()
         return out
+    except AppError as exc:
+        s.rollback()
+        if exc.code == "HARAWORKS_AUTH":
+            integ.record_integration_failure("haraworks", f"hết hạn ({exc.code}): {exc.message}")
+        logger.warning("Tác vụ đồng bộ định kỳ %s thất bại: %s", kind, exc.message)
+        return {"error": {"code": exc.code, "message": exc.message}}
+    except Exception as exc:  # noqa: BLE001
+        s.rollback()
+        logger.exception("Tác vụ đồng bộ định kỳ %s gặp lỗi", kind)
+        return {"error": {"code": "SYNC_FAILED", "message": f"{exc.__class__.__name__}: {exc}"}}
     finally:
         s.close()

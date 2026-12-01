@@ -332,9 +332,21 @@ export function savePetConfig(cfg: PetConfig): void {
   window.dispatchEvent(new CustomEvent("qc:pet-config", { detail: cfg }));
 }
 
+function shadeHex(hex: string, factor: number): string {
+  const clean = hex.replace("#", "");
+  const r = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(0, 2), 16) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
+  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+}
+
 export function resolvePetColors(cfg: PetConfig): { body: string; ear: string; accent: string } {
   if (cfg.color === "custom" && /^#[0-9a-f]{6}$/i.test(cfg.customHex || "")) {
-    return { body: cfg.customHex, ear: cfg.customHex, accent: "#334155" };
+    return {
+      body: cfg.customHex,
+      ear: shadeHex(cfg.customHex, 0.78),
+      accent: shadeHex(cfg.customHex, 0.56),
+    };
   }
   const preset = PET_COLOR_THEMES[cfg.color === "custom" ? "amber" : cfg.color] || PET_COLOR_THEMES.amber;
   return { body: preset.body, ear: preset.ear, accent: preset.accent };

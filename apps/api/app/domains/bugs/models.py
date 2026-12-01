@@ -48,6 +48,7 @@ class Bug(Base):
     updated_at_ext: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     assignee: Mapped[str] = mapped_column(String(200), default="")
     approver: Mapped[str] = mapped_column(String(200), default="")
+    is_closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", index=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     url: Mapped[str] = mapped_column(String(1000), default="")
     extra: Mapped[dict] = mapped_column(JsonType, default=dict)  # trường nguồn chưa ánh xạ — không bỏ

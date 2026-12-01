@@ -8,15 +8,15 @@ Quy tắc cứng:
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import secrets
 import uuid
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.db import utcnow
 from app.core.errors import AppError, AuthRequired, Conflict, NotFound, PolicyBlocked
-from app.core.principal import Principal, PrincipalType
 from app.core.security import sha256_hex
 from app.domains.automation import rules
 from app.domains.automation.models import (
@@ -28,7 +28,9 @@ from app.domains.automation.models import (
     ExecutionStep,
     Runner,
     TaskParam,
+    TestFolder,
 )
+from app.core.principal import Principal, PrincipalType
 from app.domains.platform import approvals, policy
 from app.domains.platform.audit import log_audit
 from app.domains.platform.models import Account, ApprovalRequest, Environment
@@ -88,13 +90,14 @@ def add_code_version(
     sha = rules.script_sha(script)
     existing = session.scalar(select(CodeVersion).where(CodeVersion.task_id == task.id, CodeVersion.sha256 == sha))
     if existing is not None:
-        if activate_immediately and requester.type != PrincipalType.AI and existing.status != "APPROVED":
-            existing.status, existing.approved_by, existing.approved_at = "APPROVED", requester.id, utcnow()
-            log_audit(session, requester, "CODE_VERSION_ACTIVATE", resource_type="automation_task", resource_id=str(task.id), after={"version": existing.version_no, "sha256": sha})
+        if activate_immediately and requester.type != PrincipalType.AI:
+            if existing.status != "APPROVED":
+                existing.status, existing.approved_by, existing.approved_at = "APPROVED", requester.id, utcnow()
+                log_audit(session, requester, "CODE_VERSION_ACTIVATE", resource_type="automation_task", resource_id=str(task.id), after={"version": existing.version_no, "sha256": sha})
             return existing
         raise Conflict("Code này đã có trong một phiên bản của tác vụ", code="DUPLICATE_CODE")
     n = (session.scalar(select(func.max(CodeVersion.version_no)).where(CodeVersion.task_id == task.id)) or 0) + 1
-    direct_approve = bool(activate_immediately and requester.type != PrincipalType.AI and origin in ("human", "import"))
+    direct_approve = bool(activate_immediately and requester.type != PrincipalType.AI and origin in ("human", "import", "ai"))
     cv = CodeVersion(
         task_id=task.id,
         version_no=n,
@@ -117,16 +120,68 @@ def add_code_version(
     return cv
 
 
+def next_case_code(session: Session, module_code: str) -> str:
+    """Sinh mã Test Case kế tiếp dạng TC-<MODULE>-001."""
+    import re
+
+    mod = (module_code or "GEN").strip().upper() or "GEN"
+    prefix = f"TC-{mod}-"
+    existing = session.scalars(select(AutomationTask.case_code).where(AutomationTask.module_code == mod)).all()
+    max_n = 0
+    for code in existing:
+        m = re.match(rf"^{re.escape(prefix)}(\d+)$", (code or "").strip().upper())
+        if m:
+            max_n = max(max_n, int(m.group(1)))
+    return f"{prefix}{max_n + 1:03d}"
+
+
+def normalize_test_steps(test_steps: list[dict] | None, fallback_steps: list[str] | None = None) -> tuple[list[dict], list[str]]:
+    """Chuẩn hóa danh sách bước kiểm thử [{step_no, action, test_data, expected_result}] và trích xuất steps[] văn bản."""
+    cleaned: list[dict] = []
+    for idx, item in enumerate(test_steps or [], start=1):
+        if isinstance(item, str):
+            act = item.strip()
+            if not act:
+                continue
+            cleaned.append({"step_no": len(cleaned) + 1, "action": act[:500], "test_data": "", "expected_result": ""})
+        elif isinstance(item, dict):
+            act = str(item.get("action") or "").strip()
+            if not act:
+                continue
+            cleaned.append({
+                "step_no": int(item.get("step_no") or (len(cleaned) + 1)) if str(item.get("step_no") or "").isdigit() else (len(cleaned) + 1),
+                "action": act[:500],
+                "test_data": str(item.get("test_data") or "").strip()[:500],
+                "expected_result": str(item.get("expected_result") or "").strip()[:500],
+            })
+    if not cleaned and fallback_steps:
+        for s in fallback_steps:
+            act = str(s or "").strip()
+            if act:
+                cleaned.append({"step_no": len(cleaned) + 1, "action": act[:500], "test_data": "", "expected_result": ""})
+    for i, st in enumerate(cleaned, start=1):
+        st["step_no"] = i
+    flat_steps = [s["action"] for s in cleaned] if cleaned else [str(s).strip() for s in (fallback_steps or []) if str(s).strip()]
+    return cleaned, flat_steps
+
+
 def create_task(
     session: Session,
     *,
     actor: Principal,
     name: str,
     module_code: str,
-    start_url: str,
-    steps: list[str],
+    start_url: str = "",
+    steps: list[str] | None = None,
+    test_steps: list[dict] | None = None,
     script: str = "",
     params: list[dict] | None = None,
+    case_code: str = "",
+    case_type: str = "functional",
+    priority: str = "medium",
+    section: str = "",
+    folder_id: uuid.UUID | None = None,
+    sort_order: int = 0,
     flow: str = "",
     flow_code: str = "",
     automation_mode: str = "AUTO",
@@ -149,16 +204,21 @@ def create_task(
     mode = (automation_mode or "AUTO").strip().upper()
     if mode not in ("AUTO", "SEMI_AUTO", "MANUAL"):
         raise AppError("automation_mode phải là AUTO, SEMI_AUTO hoặc MANUAL", code="VALIDATION_ERROR", status=422)
-    clean_steps = [str(s).strip() for s in (steps or []) if str(s).strip()]
-    clean_manual = [str(s).strip() for s in (manual_checklist or []) if str(s).strip()]
-    if not clean_steps and mode != "MANUAL":
-        raise AppError("Cần ghi các bước bằng lời để người dùng dễ theo dõi", code="VALIDATION_ERROR", status=422)
-    if mode == "MANUAL" and not clean_steps and not clean_manual:
-        raise AppError("Tác vụ thủ công cần ít nhất 1 bước hoặc checklist kiểm tra", code="VALIDATION_ERROR", status=422)
 
+    ctype = (case_type or "functional").strip().lower()[:30]
+    prio = (priority or "medium").strip().lower()[:16]
+    if prio not in ("critical", "high", "medium", "low"):
+        prio = "medium"
+
+    clean_test_steps, clean_steps = normalize_test_steps(test_steps, steps)
+    clean_manual = [str(s).strip() for s in (manual_checklist or []) if str(s).strip()]
+    if not clean_steps and not clean_manual:
+        raise AppError("Cần ít nhất 1 bước kiểm thử hoặc checklist kiểm tra", code="VALIDATION_ERROR", status=422)
+
+    effective_url = (start_url or "").strip() or "/"
     staging = [e for (e,) in session.execute(select(Environment.base_url).where(Environment.type == "STAGING", Environment.is_active.is_(True)))]
-    if mode != "MANUAL" or (start_url or "").strip():
-        bad_url = rules.validate_start_url(start_url or "/", staging)
+    if (script or "").strip() and mode != "MANUAL":
+        bad_url = rules.validate_start_url(effective_url, staging)
         if bad_url:
             raise AppError(bad_url, code="VALIDATION_ERROR", status=422)
     norm, perrs = rules.normalize_params(params or [])
@@ -169,16 +229,26 @@ def create_task(
     if "test_prefix" not in clean_policy:
         clean_policy["test_prefix"] = "[AI TEST]"
 
+    up_mod = module_code.strip().upper()[:40]
+    resolved_code = (case_code or "").strip().upper()[:40] or next_case_code(session, up_mod)
+    resolved_section = (section or "").strip()[:120]
+
     task = AutomationTask(
         legacy_id=legacy_id,
         name=name.strip()[:300],
-        module_code=module_code.strip().upper()[:40],
-        flow=flow,
+        case_code=resolved_code,
+        case_type=ctype,
+        priority=prio,
+        section=resolved_section,
+        folder_id=folder_id,
+        sort_order=sort_order,
+        module_code=up_mod,
+        flow=(flow or resolved_section)[:80],
         flow_code=flow_code.strip()[:60],
         automation_mode=mode,
         target_modules=[str(m).strip().upper() for m in (target_modules or []) if str(m).strip()],
         description=description,
-        start_url=(start_url or "").strip(),
+        start_url=effective_url,
         required_roles=[str(r).strip() for r in (required_roles or []) if str(r).strip()],
         writes=writes,
         rule_keys=rule_keys or [],
@@ -187,13 +257,14 @@ def create_task(
         expected_criteria=list(expected_criteria or []),
         manual_checklist=clean_manual,
         source=source or {},
+        test_steps=clean_test_steps,
         steps=clean_steps or clean_manual,
     )
     session.add(task)
     session.flush()
     session.add_all(TaskParam(task_id=task.id, **p) for p in norm)
     cv: CodeVersion | None = None
-    if mode != "MANUAL":
+    if (script or "").strip() and mode != "MANUAL":
         cv = add_code_version(
             session,
             task=task,
@@ -208,7 +279,7 @@ def create_task(
         "AUTOMATION_TASK_CREATE",
         resource_type="automation_task",
         resource_id=str(task.id),
-        after={"name": task.name, "module": task.module_code, "mode": mode, "direct_activate": activate_immediately},
+        after={"name": task.name, "case_code": resolved_code, "module": task.module_code, "mode": mode, "has_script": cv is not None},
     )
     return task, cv
 
@@ -312,6 +383,16 @@ def cancel_execution(session: Session, *, actor: Principal, execution_id: uuid.U
 
 
 # ------------------------------------------------------------------ Runner
+def is_runner_online(r: Runner, now: dt.datetime | None = None) -> bool:
+    if r.revoked_at is not None or r.last_heartbeat_at is None:
+        return False
+    cur = now or utcnow()
+    last = _aware(r.last_heartbeat_at)
+    if last is None:
+        return False
+    return (cur - last).total_seconds() < 90
+
+
 def create_runner(session: Session, *, actor: Principal, name: str, type_: str, capabilities: list[str], labels: list[str]) -> tuple[Runner, str]:
     if session.scalar(select(Runner.id).where(Runner.name == name)):
         raise Conflict("Tên runner đã tồn tại")
@@ -320,6 +401,42 @@ def create_runner(session: Session, *, actor: Principal, name: str, type_: str, 
     session.add(r)
     session.flush()
     log_audit(session, actor, "RUNNER_CREATE", resource_type="runner", resource_id=str(r.id), after={"name": name, "type": type_})
+    return r, token
+
+
+def upsert_runner_token(session: Session, *, name: str, type_: str, owner_id: uuid.UUID | None = None) -> tuple[Runner, str]:
+    """Tạo mới hoặc cấp lại token cho Runner cùng tên."""
+    token = RUNNER_PREFIX + secrets.token_urlsafe(32)
+    r = session.scalar(select(Runner).where(Runner.name == name))
+    if r is None:
+        r = Runner(
+            name=name,
+            type=type_,
+            token_hash=sha256_hex(token),
+            capabilities=["web"],
+            labels=[],
+            owner_user_id=owner_id,
+            status="OFFLINE",
+        )
+        session.add(r)
+    else:
+        r.type = type_
+        r.token_hash = sha256_hex(token)
+        r.revoked_at = None
+        if owner_id is not None and r.owner_user_id is None:
+            r.owner_user_id = owner_id
+    session.flush()
+    return r, token
+
+
+def bootstrap_runner(session: Session, *, secret: str, expected_secret: str, name: str = "docker-chromium-1", type_: str = "docker") -> tuple[Runner, str]:
+    if not secret or not expected_secret or not hmac.compare_digest(secret.strip(), expected_secret.strip()):
+        raise AuthRequired("Bootstrap secret không hợp lệ", code="INVALID_BOOTSTRAP_SECRET")
+    clean_name = (name or "docker-chromium-1").strip()[:80] or "docker-chromium-1"
+    r, token = upsert_runner_token(session, name=clean_name, type_=("host" if type_ == "host" else "docker"))
+    r.last_heartbeat_at = utcnow()
+    r.status = "ONLINE"
+    session.flush()
     return r, token
 
 
@@ -361,14 +478,24 @@ def claim(session: Session, runner: Runner) -> dict | None:
     """Nhận một lần chạy: cập nhật có điều kiện (status='QUEUED') nên hai runner không nhận trùng."""
     reclaim_expired(session)
     session.flush()  # autoflush tắt: ghi việc tái xếp hàng trước khi truy vấn hàng đợi
-    heartbeat(session, runner, "BUSY")
-    candidates = session.scalars(select(Execution).where(Execution.status == "QUEUED").order_by(Execution.queued_at).limit(10).with_for_update(skip_locked=True)).all()
+    heartbeat(session, runner, "ONLINE")
+    now = utcnow()
+    host_online = False
+    if runner.type != "host":
+        host_runners = list(session.scalars(select(Runner).where(Runner.type == "host", Runner.revoked_at.is_(None))))
+        host_online = any(is_runner_online(hr, now) for hr in host_runners)
+
+    candidates = session.scalars(select(Execution).where(Execution.status == "QUEUED").order_by(Execution.queued_at).limit(12).with_for_update(skip_locked=True)).all()
     for ex in candidates:
+        # Khi có Host Runner (Chrome Windows hiển thị) đang trực tuyến, Docker (Chromium ẩn) luôn nhường để việc chạy trên cửa sổ Chrome thật
+        if runner.type != "host" and host_online:
+            continue
         res = session.execute(update(Execution).where(Execution.id == ex.id, Execution.status == "QUEUED").values(
             status="CLAIMED", runner_id=runner.id, attempt=Execution.attempt + 1, lease_expires_at=utcnow() + dt.timedelta(minutes=LEASE_MINUTES)))
         if res.rowcount != 1:
             continue
         session.refresh(ex)
+        heartbeat(session, runner, "BUSY")
         task, cv = session.get(AutomationTask, ex.task_id), session.get(CodeVersion, ex.code_version_id)
         acc = session.get(Account, ex.account_id)
         env = session.get(Environment, acc.environment_id)
@@ -396,6 +523,7 @@ def claim(session: Session, runner: Runner) -> dict | None:
             "execution_id": str(ex.id),
             "attempt": ex.attempt,
             "lease_seconds": LEASE_MINUTES * 60,
+            "keep_browser_open": bool((ex.params or {}).get("__keep_open") == "1" and runner.type == "host"),
             "task": {"name": task.name, "start_url": resolved_start_url, "writes": task.writes, "target_module": mod_code},
             "script": cv.script,
             "sha256": cv.sha256,
@@ -458,11 +586,49 @@ def execution_files(session: Session, runner: Runner, execution_id: uuid.UUID) -
 
 def mark_running(session: Session, runner: Runner, execution_id: uuid.UUID) -> Execution:
     ex = _owned(session, runner, execution_id)
+    if ex.status == "RUNNING":
+        ex.lease_expires_at = utcnow() + dt.timedelta(minutes=LEASE_MINUTES)
+        return ex
     if ex.status != "CLAIMED":
         raise Conflict(f"Lần chạy ở trạng thái {ex.status}")
     ex.status, ex.started_at = "RUNNING", utcnow()
     ex.lease_expires_at = utcnow() + dt.timedelta(minutes=LEASE_MINUTES)
     return ex
+
+
+def update_progress(session: Session, runner: Runner, execution_id: uuid.UUID, *, steps: list[dict], log_lines: list[str]) -> None:
+    """Cập nhật log và trạng thái step theo thời gian thực khi script đang chạy."""
+    ex = _owned(session, runner, execution_id)
+    if ex.status not in ("CLAIMED", "RUNNING"):
+        return
+    if ex.status == "CLAIMED":
+        ex.status, ex.started_at = "RUNNING", utcnow()
+    ex.lease_expires_at = utcnow() + dt.timedelta(minutes=LEASE_MINUTES)
+    heartbeat(session, runner, "BUSY")
+
+    if steps is not None:
+        session.execute(delete(ExecutionStep).where(ExecutionStep.execution_id == ex.id))
+        for i, s in enumerate(steps[:500]):
+            st_raw = str(s.get("status") or "RUNNING").upper()
+            st = st_raw if st_raw in ("RUNNING", "PASS", "FAIL") else "RUNNING"
+            session.add(
+                ExecutionStep(
+                    execution_id=ex.id,
+                    seq=i,
+                    name=str(s.get("name", ""))[:300],
+                    status=st,
+                    ms=int(s.get("ms", 0) or 0),
+                    error=str(s.get("error", ""))[:2000],
+                )
+            )
+    if log_lines:
+        cur_max = session.scalar(select(func.max(ExecutionLog.seq)).where(ExecutionLog.execution_id == ex.id))
+        next_seq = (cur_max if cur_max is not None else -1) + 1
+        for line in log_lines[:200]:
+            if next_seq >= 1000:
+                break
+            session.add(ExecutionLog(execution_id=ex.id, seq=next_seq, message=str(line)[:2000]))
+            next_seq += 1
 
 
 def report(session: Session, runner: Runner, execution_id: uuid.UUID, *, status: str, steps: list[dict], log: list[str], error: str,
@@ -475,11 +641,14 @@ def report(session: Session, runner: Runner, execution_id: uuid.UUID, *, status:
         raise Conflict("sha256 không khớp bản code đã duyệt", code="SHA_MISMATCH")
     ex.status = "PASSED" if status == "PASSED" else "FAILED"
     ex.error, ex.duration_ms, ex.finished_at = (error or "")[:4000], duration_ms, utcnow()
+    session.execute(delete(ExecutionStep).where(ExecutionStep.execution_id == ex.id))
     for i, s in enumerate(steps[:500]):
         session.add(ExecutionStep(execution_id=ex.id, seq=i, name=str(s.get("name", ""))[:300], status="PASS" if s.get("status") == "PASS" else "FAIL",
                                   ms=int(s.get("ms", 0) or 0), error=str(s.get("error", ""))[:2000]))
-    for i, line in enumerate(log[:1000]):
-        session.add(ExecutionLog(execution_id=ex.id, seq=i, message=str(line)[:2000]))
+    if log:
+        session.execute(delete(ExecutionLog).where(ExecutionLog.execution_id == ex.id))
+        for i, line in enumerate(log[:1000]):
+            session.add(ExecutionLog(execution_id=ex.id, seq=i, message=str(line)[:2000]))
     heartbeat(session, runner, "ONLINE")
     log_audit(session, Principal(type=PrincipalType.RUNNER, id=runner.id, username=runner.name), "AUTOMATION_REPORT", resource_type="execution",
               resource_id=str(ex.id), after={"status": ex.status, "duration_ms": duration_ms})
@@ -494,3 +663,194 @@ def add_artifact(session: Session, runner: Runner, execution_id: uuid.UUID, kind
     session.add(art)
     session.flush()
     return art
+
+
+# ------------------------------------------------------------------ Đăng nhập nhanh tài khoản + Tree Folder / Nhân bản
+SYSTEM_LOGIN_LEGACY_ID = "__system_account_login__"
+SYSTEM_LOGIN_SCRIPT = """// Tác vụ hệ thống: tự động đăng nhập tài khoản và mở đường dẫn đã chọn
+const target = ctx.val('target_url', ctx.startUrl);
+await step('Mở đường dẫn đã chọn và kiểm tra đăng nhập', async () => {
+  if (target && page.url() !== target) {
+    await page.goto(target, { waitUntil: 'domcontentloaded' });
+  }
+  await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+  ctx.log('URL hiện tại:', page.url());
+  ctx.log('Tiêu đề trang:', await page.title());
+  assert(!/(^|\\/\\/)id\\./i.test(page.url()), 'Vẫn đang ở trang đăng nhập, chưa vào được hệ thống đích');
+});
+"""
+
+
+def launch_account_login(
+    session: Session,
+    *,
+    actor: Principal,
+    account_id: uuid.UUID,
+    target_url: str = "",
+    keep_open: bool = True,
+    correlation_id: str = "",
+) -> tuple[Execution, str]:
+    acc = session.get(Account, account_id)
+    if acc is None or not acc.is_active:
+        raise NotFound("Không thấy tài khoản")
+    env = session.get(Environment, acc.environment_id)
+    if env is None or not env.is_active:
+        raise NotFound("Không thấy môi trường")
+    if env.type not in ("STAGING", "PRODUCTION_TEST"):
+        raise AppError("Chỉ hỗ trợ tự động đăng nhập với môi trường STAGING hoặc PRODUCTION_TEST.", code="ENV_NOT_ALLOWED", status=422)
+    if acc.secret_id is None:
+        raise AppError("Tài khoản này chưa lưu mật khẩu. Hãy cập nhật mật khẩu rồi thử lại.", code="NO_SECRET", status=422)
+
+    routes = [str(r.get("url") or "").strip() for r in (acc.routes or []) if isinstance(r, dict) and str(r.get("url") or "").strip()]
+    chosen_url = (target_url or "").strip() or (acc.default_route or "").strip() or (routes[0] if routes else "") or (env.base_url or env.login_url or "").strip()
+    if not chosen_url:
+        raise AppError("Chưa có URL đích cho tài khoản hoặc môi trường này.", code="NO_URL", status=422)
+
+    task = session.scalar(select(AutomationTask).where(AutomationTask.legacy_id == SYSTEM_LOGIN_LEGACY_ID))
+    if task is None:
+        task, cv = create_task(
+            session,
+            actor=actor,
+            legacy_id=SYSTEM_LOGIN_LEGACY_ID,
+            name="Đăng nhập & Mở trang kiểm thử tài khoản",
+            module_code="AUTH",
+            start_url="/",
+            steps=["Đăng nhập hệ thống đích bằng tài khoản đã chọn", "Mở liên kết đích và kiểm tra vào được trang"],
+            script=SYSTEM_LOGIN_SCRIPT,
+            params=[{"key": "target_url", "label": "Đường dẫn mở sau đăng nhập", "type": "text", "value": "", "options": [], "auto": True, "fallback": "first"}],
+            automation_mode="AUTO",
+            activate_immediately=True,
+        )
+    else:
+        cv = latest_approved(session, task.id)
+        if cv is None:
+            cv = add_code_version(
+                session,
+                task=task,
+                script=SYSTEM_LOGIN_SCRIPT,
+                requester=actor,
+                origin="human",
+                activate_immediately=True,
+            )
+
+    ex = Execution(
+        task_id=task.id,
+        code_version_id=cv.id,
+        account_id=acc.id,
+        params={"target_url": chosen_url, "__keep_open": "1" if keep_open else "0"},
+        target_module=None,
+        batch_id="",
+        requested_by=actor.id,
+    )
+    session.add(ex)
+    session.flush()
+    log_audit(
+        session,
+        actor,
+        "ACCOUNT_AUTO_LOGIN_QUEUED",
+        resource_type="account",
+        resource_id=str(acc.id),
+        after={"execution_id": str(ex.id), "target_url": chosen_url},
+        correlation_id=correlation_id,
+    )
+    return ex, chosen_url
+
+
+def duplicate_task(
+    session: Session,
+    *,
+    actor: Principal,
+    src_task: AutomationTask,
+    target_folder_id: uuid.UUID | None = None,
+    target_module_code: str | None = None,
+    new_name: str | None = None,
+) -> AutomationTask:
+    eff_mod = (target_module_code or src_task.module_code or "MAINT").strip().upper()
+    if target_folder_id is not None:
+        tf = session.get(TestFolder, target_folder_id)
+        if tf is None:
+            raise NotFound("Không thấy thư mục đích")
+        eff_mod = tf.module_code.strip().upper()
+        section_name = tf.name
+    else:
+        section_name = src_task.section or ""
+
+    src_cv = latest_approved(session, src_task.id) or session.scalar(
+        select(CodeVersion).where(CodeVersion.task_id == src_task.id).order_by(CodeVersion.version_no.desc())
+    )
+    copy_name = (new_name or f"{src_task.name} (Bản sao)").strip()[:300]
+    new_task, _cv = create_task(
+        session,
+        actor=actor,
+        name=copy_name,
+        module_code=eff_mod,
+        section=section_name,
+        folder_id=target_folder_id,
+        start_url=src_task.start_url or "/",
+        steps=list(src_task.steps or []),
+        test_steps=list(src_task.test_steps or []),
+        script=src_cv.script if src_cv else "",
+        params=task_params(session, src_task.id),
+        case_type=src_task.case_type or "functional",
+        priority=src_task.priority or "medium",
+        flow=src_task.flow or "",
+        flow_code=src_task.flow_code or "",
+        automation_mode=src_task.automation_mode or "AUTO",
+        target_modules=list(src_task.target_modules or []),
+        description=src_task.description or "",
+        required_roles=list(src_task.required_roles or []),
+        writes=bool(src_task.writes),
+        rule_keys=list(src_task.rule_keys or []),
+        preconditions=list(src_task.preconditions or []),
+        data_policy=dict(src_task.data_policy or {}),
+        expected_criteria=list(src_task.expected_criteria or []),
+        manual_checklist=list(src_task.manual_checklist or []),
+        source=dict(src_task.source or {}),
+        activate_immediately=True,
+    )
+    return new_task
+
+
+def copy_folder_recursive(
+    session: Session,
+    *,
+    actor: Principal,
+    src_folder: TestFolder,
+    target_parent_id: uuid.UUID | None = None,
+    target_module_code: str | None = None,
+) -> TestFolder:
+    eff_mod = (target_module_code or src_folder.module_code or "MAINT").strip().upper()
+    if target_parent_id is not None:
+        parent = session.get(TestFolder, target_parent_id)
+        if parent is None:
+            raise NotFound("Không thấy thư mục cha đích")
+        eff_mod = parent.module_code.strip().upper()
+
+    all_folders = list(session.scalars(select(TestFolder).order_by(TestFolder.sort_order, TestFolder.name)))
+    all_tasks = list(
+        session.scalars(
+            select(AutomationTask)
+            .where(AutomationTask.status == "active")
+            .order_by(AutomationTask.sort_order, AutomationTask.name)
+        )
+    )
+
+    def _clone(node: TestFolder, new_parent_id: uuid.UUID | None, is_root: bool) -> TestFolder:
+        cloned_name = f"{node.name} - Bản sao" if is_root and new_parent_id == node.parent_id and eff_mod == node.module_code else node.name
+        nf = TestFolder(name=cloned_name[:160], module_code=eff_mod, parent_id=new_parent_id, sort_order=node.sort_order)
+        session.add(nf)
+        session.flush()
+        for t in [x for x in all_tasks if x.folder_id == node.id]:
+            duplicate_task(
+                session,
+                actor=actor,
+                src_task=t,
+                target_folder_id=nf.id,
+                target_module_code=eff_mod,
+                new_name=t.name,
+            )
+        for child in [f for f in all_folders if f.parent_id == node.id]:
+            _clone(child, nf.id, False)
+        return nf
+
+    return _clone(src_folder, target_parent_id, True)

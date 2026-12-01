@@ -6,12 +6,22 @@ chỉ đi vào hệ thống dưới dạng đề xuất chờ QC duyệt (xem ai
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from typing import Protocol
 
 import httpx
 
 from app.core.errors import AppError
+
+logger = logging.getLogger(__name__)
+
+# Cache trạng thái model theo tiến trình (chỉ bật khi gọi API thật, không áp dụng khi dùng MockTransport test)
+_DEAD_MODELS: set[str] = set()
+_COOLDOWN_MODELS: dict[str, float] = {}
+_NO_THINKING_MODELS: set[str] = set()
+_COOLDOWN_SECONDS = 90.0
 
 
 class AIProvider(Protocol):
@@ -61,38 +71,104 @@ def _check(res: httpx.Response, who: str) -> None:
         raise AppError(f"{who} từ chối yêu cầu (HTTP {res.status_code}).{detail}", code="AI_ERROR", status=502)
 
 
-GEMINI_FALLBACK_MODELS = ("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-flash-lite-latest")
+GEMINI_FALLBACK_MODELS = ("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.0-flash")
 
 
 class GeminiProvider:
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str, base: str, transport: httpx.BaseTransport | None = None, timeout: float = 90.0):
+    def __init__(self, api_key: str, model: str, base: str, transport: httpx.BaseTransport | None = None, timeout: float = 60.0):
         self.model, self._base, self._key = model, base.rstrip("/"), api_key
+        self._transport = transport
+        self._timeout = timeout
         self._http = httpx.Client(transport=transport, timeout=timeout)
 
-    def complete_json(self, system: str, user: str, max_tokens: int = 4096) -> dict:
-        payload = {
+    def _candidate_models(self) -> list[str]:
+        base_list = list(dict.fromkeys([self.model, *GEMINI_FALLBACK_MODELS]))
+        if self._transport is not None:
+            return base_list
+        now = time.monotonic()
+        alive = [m for m in base_list if m not in _DEAD_MODELS]
+        if not alive:
+            _DEAD_MODELS.clear()
+            alive = base_list
+        ready = [m for m in alive if _COOLDOWN_MODELS.get(m, 0.0) <= now]
+        cooling = sorted(
+            (m for m in alive if _COOLDOWN_MODELS.get(m, 0.0) > now),
+            key=lambda m: _COOLDOWN_MODELS[m],
+        )
+        return [*ready, *cooling]
+
+    def _build_payload(self, system: str, user: str, max_tokens: int, model_name: str, use_thinking: bool) -> dict:
+        gen_cfg: dict = {
+            "responseMimeType": "application/json",
+            "maxOutputTokens": max_tokens,
+            "temperature": 0.2,
+        }
+        if use_thinking and "flash-lite" not in model_name and model_name not in _NO_THINKING_MODELS:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 512}
+        return {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": max_tokens, "temperature": 0.2},
+            "generationConfig": gen_cfg,
         }
-        # Nếu model cấu hình trả 404 (đã ngừng hỗ trợ) hoặc 503 (quá tải), tự động thử model dự phòng
-        models_to_try = list(dict.fromkeys([self.model, *GEMINI_FALLBACK_MODELS]))
+
+    def complete_json(self, system: str, user: str, max_tokens: int = 4096) -> dict:
+        models_to_try = self._candidate_models()
         res: httpx.Response | None = None
         for idx, m in enumerate(models_to_try):
+            has_next = idx < len(models_to_try) - 1
+            read_timeout = min(self._timeout, 40.0) if has_next else self._timeout
+            timeout = httpx.Timeout(connect=8.0, read=read_timeout, write=15.0, pool=10.0)
+            payload = self._build_payload(system, user, max_tokens, m, use_thinking=True)
+            t0 = time.monotonic()
             try:
                 res = self._http.post(
                     f"{self._base}/v1beta/models/{m}:generateContent",
                     headers={"x-goog-api-key": self._key},
                     json=payload,
+                    timeout=timeout,
                 )
             except httpx.HTTPError as exc:
-                if idx < len(models_to_try) - 1:
+                logger.warning("Gemini %s -> %s in %.1fs", m, exc.__class__.__name__, time.monotonic() - t0)
+                if self._transport is None:
+                    _COOLDOWN_MODELS[m] = time.monotonic() + _COOLDOWN_SECONDS
+                if has_next:
                     continue
                 raise ProviderUnavailable(f"Không gọi được Gemini ({exc.__class__.__name__}).") from exc
-            if res.status_code in (404, 503) and idx < len(models_to_try) - 1:
-                continue
+
+            # Nếu model không hỗ trợ thinkingConfig (HTTP 400), tự động gỡ bỏ và gọi lại ngay
+            if res.status_code == 400 and "thinkingConfig" in payload["generationConfig"]:
+                if self._transport is None:
+                    _NO_THINKING_MODELS.add(m)
+                payload = self._build_payload(system, user, max_tokens, m, use_thinking=False)
+                t0 = time.monotonic()
+                try:
+                    res = self._http.post(
+                        f"{self._base}/v1beta/models/{m}:generateContent",
+                        headers={"x-goog-api-key": self._key},
+                        json=payload,
+                        timeout=timeout,
+                    )
+                except httpx.HTTPError as exc:
+                    if has_next:
+                        continue
+                    raise ProviderUnavailable(f"Không gọi được Gemini ({exc.__class__.__name__}).") from exc
+
+            elapsed = time.monotonic() - t0
+            logger.info("Gemini %s -> HTTP %s in %.1fs", m, res.status_code, elapsed)
+
+            if res.status_code == 404:
+                if self._transport is None:
+                    _DEAD_MODELS.add(m)
+                if has_next:
+                    continue
+            if res.status_code in (429, 503):
+                if self._transport is None:
+                    _COOLDOWN_MODELS[m] = time.monotonic() + _COOLDOWN_SECONDS
+                if has_next:
+                    continue
+
             self.model = m
             break
         assert res is not None

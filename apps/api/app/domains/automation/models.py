@@ -9,6 +9,19 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base, JsonType, pk, ts, utcnow
 
 
+class TestFolder(Base):
+    """Cây thư mục phân cấp chứa Test Case & Script theo Module."""
+
+    __tablename__ = "test_folders"
+    id: Mapped[uuid.UUID] = pk()
+    name: Mapped[str] = mapped_column(String(160))
+    module_code: Mapped[str] = mapped_column(String(40), index=True)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("test_folders.id", ondelete="SET NULL"), nullable=True, index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[dt.datetime] = ts()
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class AutomationTask(Base):
     __tablename__ = "automation_tasks"
     __table_args__ = (
@@ -18,6 +31,12 @@ class AutomationTask(Base):
     id: Mapped[uuid.UUID] = pk()
     legacy_id: Mapped[str | None] = mapped_column(String(80), unique=True, nullable=True)  # at_<sha1(module|name)[:16]> của bản Node
     name: Mapped[str] = mapped_column(String(300))
+    case_code: Mapped[str] = mapped_column(String(40), default="", index=True)
+    case_type: Mapped[str] = mapped_column(String(30), default="functional")
+    priority: Mapped[str] = mapped_column(String(16), default="medium")
+    section: Mapped[str] = mapped_column(String(120), default="")
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("test_folders.id", ondelete="SET NULL"), nullable=True, index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
     module_code: Mapped[str] = mapped_column(String(40), index=True)
     flow: Mapped[str] = mapped_column(String(80), default="")
     flow_code: Mapped[str] = mapped_column(String(60), default="")
@@ -33,6 +52,7 @@ class AutomationTask(Base):
     expected_criteria: Mapped[list] = mapped_column(JsonType, default=list)
     manual_checklist: Mapped[list] = mapped_column(JsonType, default=list)
     source: Mapped[dict] = mapped_column(JsonType, default=dict)
+    test_steps: Mapped[list] = mapped_column(JsonType, default=list)  # [{step_no, action, test_data, expected_result}]
     steps: Mapped[list] = mapped_column(JsonType, default=list)  # các bước bằng lời để người duyệt đọc
     status: Mapped[str] = mapped_column(String(10), default="active")
     created_at: Mapped[dt.datetime] = ts()

@@ -131,3 +131,43 @@ def test_prompt_injection_in_sources_cannot_make_ai_output_approved(qc, session)
     out = qc.post("/api/v1/ai/bug-analysis", json={"lookup_id": res["lookup_id"]}).json()
     approval = session.get(ApprovalRequest, __import__("uuid").UUID(out["approval_id"]))
     assert approval.status == "PENDING" and approval.decided_by_id is None  # không có đường nào để AI tự chuyển trạng thái
+
+
+def test_clean_dom_for_ai_strips_noise_and_respects_limit():
+    raw = (
+        '<html><head><style>.a{color:red}</style><script>console.log("big");</script></head>'
+        '<body><!-- comment --><svg><path d="M0 0"></path></svg>'
+        '<img src="data:image/png;base64,AAAABBBBCCCCDDDD" />'
+        '<button data-testid="save-btn">Lưu phiếu</button></body></html>'
+    )
+    cleaned = ai._clean_dom_for_ai(raw, 500)
+    assert "<script" not in cleaned and "<style" not in cleaned and "<svg" not in cleaned
+    assert "AAAABBBBCCCCDDDD" not in cleaned and "<!--" not in cleaned
+    assert 'data-testid="save-btn"' in cleaned and "Lưu phiếu" in cleaned
+
+
+def test_gemini_provider_fallback_and_thinking_config_recovery():
+    from app.domains.ai.providers import GeminiProvider
+
+    seen_calls: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        body = json.loads(request.content)
+        seen_calls.append((url, body))
+        if "gemini-flash-latest" in url and "thinkingConfig" in body.get("generationConfig", {}):
+            # Model từ chối thinkingConfig (HTTP 400) -> tự gỡ và thử lại ngay
+            return httpx.Response(400, json={"error": {"message": "Unknown field thinkingConfig"}})
+        if "gemini-flash-latest" in url:
+            # Quá tải 503 -> chuyển nhanh sang flash-lite
+            return httpx.Response(503, json={"error": {"message": "overloaded"}})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps({"ok": True})}]}}]})
+
+    prov = GeminiProvider("k", "gemini-flash-latest", "https://example.invalid", transport=httpx.MockTransport(handler))
+    res = prov.complete_json("sys", "usr")
+    assert res == {"ok": True}
+    assert prov.model == "gemini-flash-lite-latest"
+    assert len(seen_calls) == 3
+    assert "thinkingConfig" in seen_calls[0][1]["generationConfig"]
+    assert "thinkingConfig" not in seen_calls[1][1]["generationConfig"]
+    assert "thinkingConfig" not in seen_calls[2][1]["generationConfig"]

@@ -24,6 +24,7 @@ class Module(Base):
     flows: Mapped[list] = mapped_column(JsonType, default=list)  # [{code,name,menu,note,stage}] giữ nguyên cấu trúc nguồn
     subsystem_slug: Mapped[str] = mapped_column(String(60), default="")
     standard_roles: Mapped[list] = mapped_column(JsonType, default=list)
+    locator_context: Mapped[str] = mapped_column(Text, default="")
     extra: Mapped[dict] = mapped_column(JsonType, default=dict)
     created_at: Mapped[dt.datetime] = ts()
 

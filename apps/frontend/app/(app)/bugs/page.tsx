@@ -1,8 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type BugItem } from "@/lib/api";
-import { FilterPanel, FilterToolbar, NumberedPagination } from "@/components/ListControls";
+import {
+  CreatedDateFilter,
+  expandModuleSelection,
+  FilterPanel,
+  FilterToolbar,
+  MultiSelect,
+  NumberedPagination,
+  withDv5sOption,
+} from "@/components/ListControls";
 import { TaskDrawer, TaskRowCard, type DrawerTask } from "@/components/TaskDrawer";
 
 type Meta = {
@@ -16,7 +24,6 @@ type Meta = {
   status_labels: Record<string, string>;
 };
 
-const CLOSED_ST = new Set([4, 5, 10, 11]);
 const PAGE_SIZE = 50;
 
 export default function BugsPage() {
@@ -24,16 +31,15 @@ export default function BugsPage() {
   const [sort, setSort] = useState("created");
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // 9 bộ lọc giống bản cũ
   const [project, setProject] = useState("");
-  const [moduleCode, setModuleCode] = useState("");
-  const [status, setStatus] = useState("");
+  const [modules, setModules] = useState<string[]>([]);
+  const [statuses, setStatuses] = useState<string[]>([]);
   const [closed, setClosed] = useState("");
-  const [assignee, setAssignee] = useState("");
-  const [approver, setApprover] = useState("");
-  const [dateRange, setDateRange] = useState("");
-  const [classification, setClassification] = useState("");
-  const [year, setYear] = useState("");
+  const [assignees, setAssignees] = useState<string[]>([]);
+  const [approvers, setApprovers] = useState<string[]>([]);
+  const [dateRange, setDateRange] = useState("week");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
 
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState<Meta>({
@@ -43,11 +49,39 @@ export default function BugsPage() {
   const [loadErr, setLoadErr] = useState("");
   const [selected, setSelected] = useState<DrawerTask | null>(null);
 
-  const activeFilters = [project, moduleCode, status, closed, assignee, approver, dateRange, classification, year].filter(Boolean).length;
+  const moduleOptions = useMemo(() => withDv5sOption(meta.modules || []), [meta.modules]);
+  const statusOptions = useMemo(
+    () => Object.entries(meta.status_labels || {}).map(([k, v]) => ({ value: k, label: v })),
+    [meta.status_labels],
+  );
+  const assigneeOptions = useMemo(
+    () => (meta.assignees || []).map((a) => ({ value: a, label: a })),
+    [meta.assignees],
+  );
+  const approverOptions = useMemo(
+    () => (meta.approvers || []).map((a) => ({ value: a, label: a })),
+    [meta.approvers],
+  );
+
+  const activeFilters =
+    (project ? 1 : 0) +
+    (modules.length ? 1 : 0) +
+    (statuses.length ? 1 : 0) +
+    (closed ? 1 : 0) +
+    (assignees.length ? 1 : 0) +
+    (approvers.length ? 1 : 0) +
+    (dateRange !== "week" || dateFrom || dateTo ? 1 : 0);
 
   function clearFilters() {
-    setProject(""); setModuleCode(""); setStatus(""); setClosed("");
-    setAssignee(""); setApprover(""); setDateRange(""); setClassification(""); setYear("");
+    setProject("");
+    setModules([]);
+    setStatuses([]);
+    setClosed("");
+    setAssignees([]);
+    setApprovers([]);
+    setDateRange("week");
+    setDateFrom("");
+    setDateTo("");
     setPage(1);
   }
 
@@ -60,24 +94,32 @@ export default function BugsPage() {
     const p = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort });
     if (q.trim()) p.set("q", q.trim());
     if (project) p.set("project", project);
-    if (moduleCode) p.set("module", moduleCode);
-    if (status !== "") p.set("status", status);
+    const expandedMods = expandModuleSelection(modules);
+    if (expandedMods.length) p.set("module", expandedMods.join(","));
+    if (statuses.length) p.set("status", statuses.join(","));
     if (closed) p.set("closed", closed);
-    if (assignee) p.set("assignee", assignee);
-    if (approver) p.set("approver", approver);
-    if (dateRange) p.set("date_range", dateRange);
-    if (classification) p.set("classification", classification);
-    if (year) p.set("year", year);
+    if (assignees.length) p.set("assignee", assignees.join(","));
+    if (approvers.length) p.set("approver", approvers.join(","));
+    if (dateFrom || dateTo) {
+      if (dateFrom) p.set("date_from", dateFrom);
+      if (dateTo) p.set("date_to", dateTo);
+    } else if (dateRange && dateRange !== "custom") {
+      p.set("date_range", dateRange);
+    }
     api<{ total: number; items: BugItem[] }>(`/bugs?${p.toString()}`)
       .then((res) => { setLoadErr(""); setData(res); })
       .catch((err) => setLoadErr(err instanceof Error ? err.message : "Không tải được danh sách Bug"));
-  }, [q, sort, project, moduleCode, status, closed, assignee, approver, dateRange, classification, year, page]);
+  }, [q, sort, project, modules, statuses, closed, assignees, approvers, dateRange, dateFrom, dateTo, page]);
 
   useEffect(load, [load]);
   useEffect(() => {
     const onSynced = () => { load(); loadMeta(); };
     window.addEventListener("qc:synced", onSynced);
-    return () => window.removeEventListener("qc:synced", onSynced);
+    window.addEventListener("qc:bugs-updated", onSynced);
+    return () => {
+      window.removeEventListener("qc:synced", onSynced);
+      window.removeEventListener("qc:bugs-updated", onSynced);
+    };
   }, [load, loadMeta]);
 
   return (
@@ -116,77 +158,72 @@ export default function BugsPage() {
           </div>
           <div>
             <label>Module</label>
-            <select value={moduleCode} onChange={(e) => { setModuleCode(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {(meta.modules || []).map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
+            <MultiSelect
+              options={moduleOptions}
+              value={modules}
+              onChange={(v) => { setModules(v); setPage(1); }}
+              autoExpandDv5s
+            />
           </div>
           <div>
             <label>Trạng thái</label>
-            <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {Object.entries(meta.status_labels || {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
+            <MultiSelect
+              options={statusOptions}
+              value={statuses}
+              onChange={(v) => { setStatuses(v); setPage(1); }}
+            />
           </div>
           <div>
-            <label>Mở / đóng</label>
+            <label>Đóng / Mở</label>
             <select value={closed} onChange={(e) => { setClosed(e.target.value); setPage(1); }}>
-              <option value="">Đang mở và đã đóng</option>
+              <option value="">Tất cả</option>
               <option value="open">Đang mở</option>
               <option value="closed">Đã đóng</option>
             </select>
           </div>
           <div>
             <label>Người thực hiện</label>
-            <select value={assignee} onChange={(e) => { setAssignee(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {(meta.assignees || []).map((a) => <option key={a} value={a}>{a}</option>)}
-            </select>
+            <MultiSelect
+              options={assigneeOptions}
+              value={assignees}
+              onChange={(v) => { setAssignees(v); setPage(1); }}
+            />
           </div>
           <div>
             <label>Người duyệt</label>
-            <select value={approver} onChange={(e) => { setApprover(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {(meta.approvers || []).map((a) => <option key={a} value={a}>{a}</option>)}
-            </select>
+            <MultiSelect
+              options={approverOptions}
+              value={approvers}
+              onChange={(v) => { setApprovers(v); setPage(1); }}
+            />
           </div>
           <div>
             <label>Thời gian tạo</label>
-            <select value={dateRange} onChange={(e) => { setDateRange(e.target.value); setPage(1); }}>
-              <option value="">Mọi lúc</option>
-              <option value="30d">Bug mới (30 ngày gần đây)</option>
-              <option value="old">Bug cũ (trước đó)</option>
-            </select>
-          </div>
-          <div>
-            <label>Phân loại</label>
-            <select value={classification} onChange={(e) => { setClassification(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {(meta.classifications || []).map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </div>
-          <div>
-            <label>Năm</label>
-            <select value={year} onChange={(e) => { setYear(e.target.value); setPage(1); }}>
-              <option value="">Tất cả</option>
-              {(meta.years || []).map((y) => <option key={y} value={y}>{y}</option>)}
-            </select>
+            <CreatedDateFilter
+              dateRange={dateRange}
+              onDateRange={(v) => { setDateRange(v); setPage(1); }}
+              dateFrom={dateFrom}
+              onDateFrom={(v) => { setDateFrom(v); setPage(1); }}
+              dateTo={dateTo}
+              onDateTo={(v) => { setDateTo(v); setPage(1); }}
+              years={meta.years}
+            />
           </div>
         </FilterPanel>
 
-        <div className="bh-list-head">
+        <div className="bh-list-head has-deadline">
           <span>Module</span>
           <span />
           <span>Tên Bug</span>
           <span>Trạng thái</span>
           <span>Người duyệt</span>
           <span>Người thực hiện</span>
-          <span className="bh-date">Ngày tạo</span>
+          <span className="bh-date">Hạn</span>
         </div>
 
         <div className="bh-list">
           {data.items.map((b) => {
-            const isClosed = b.status != null && CLOSED_ST.has(b.status);
+            const isClosed = Boolean(b.closed);
             return (
               <TaskRowCard
                 key={b.id}
@@ -196,10 +233,13 @@ export default function BugsPage() {
                 priorityLabel={b.priority_label}
                 title={b.title}
                 statusCode={b.status}
-                statusLabel={b.status_label || b.classification || "Bản lưu"}
+                statusLabel={b.status_label || b.classification || "Mới"}
                 approver={b.approver}
                 assignee={b.assignee}
                 date={b.created_at_ext}
+                planStartAt={b.plan_start_at}
+                planEndAt={b.plan_end_at}
+                showDeadline
                 closed={isClosed}
                 onClick={() =>
                   setSelected({
@@ -208,13 +248,18 @@ export default function BugsPage() {
                     title: b.title,
                     moduleCode: b.module_code,
                     project: b.project || b.source,
+                    statusCode: b.status,
                     statusLabel: b.status_label || b.classification,
+                    priority: b.priority,
                     priorityLabel: b.priority_label,
+                    createdBy: b.created_by,
                     assignee: b.assignee,
                     approver: b.approver,
                     createdAt: b.created_at_ext,
+                    updatedAt: b.updated_at_ext,
                     closed: isClosed,
                     url: b.url,
+                    additionalInfo: b.additional_info,
                   })
                 }
               />

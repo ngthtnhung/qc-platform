@@ -16,9 +16,10 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.core.principal import Principal
 from app.core.text import fold
-from app.domains.bugs.service import PRIORITY_LABELS, STATUS_LABELS
+from app.domains.bugs.service import PRIORITY_LABELS, STATUS_LABELS, compute_is_closed, extract_additional_info
 from app.domains.integrations.clients import HaraworksAuthError, HaraworksClient, html_to_text
 from app.domains.knowledge.models import Source, SourceVersion
+from app.domains.sources.hw_users import _collect_from_task_dict, resolve_hw_user_ids
 from app.domains.sources.ingest import ingest_task_functions
 from app.domains.sources.models import SourcePassage
 
@@ -34,15 +35,13 @@ BUILD_PROJECTS = [
     {"id": "5d0758a105922900014b9d07", "kind": "function", "kind_label": "Build Task Function", "name": "HRWs - RELEASE CHECKLIST", "team": "HRWs - RELEASE CHECKLIST"},
 ]
 
-CLOSED_STATUSES = {4, 5, 10, 11}
+TASK_FIELDS = """id name status active_Status priority is_Deleted is_Group_Task parent_Id created_At status_Updated_At plan_Start_At plan_End_At project_Id content
+  created_By { id name } assignTo { id name } approverEntity { user_Name department_Name } additionalInfo { key value }"""
 
-TASK_FIELDS = """id name status priority is_Deleted is_Group_Task parent_Id created_At status_Updated_At plan_Start_At plan_End_At project_Id content
-  assignTo { id name } approverEntity { user_Name department_Name } additionalInfo { key value }"""
+BUILD_FIELDS = """id name status active_Status priority is_Deleted is_Group_Task parent_Id created_At status_Updated_At plan_Start_At plan_End_At project_Id content
+  created_By { id name } assignTo { id name } approverEntity { user_Name } additionalInfo { key value }"""
 
-BUILD_FIELDS = """id name status priority is_Deleted is_Group_Task parent_Id created_At status_Updated_At plan_Start_At plan_End_At project_Id content
-  assignTo { id name } approverEntity { user_Name } additionalInfo { key value }"""
-
-DETAIL_FULL = """id name code content status ticket_Status priority need_Approval plan_End_At comment_Token created_At updated_At
+DETAIL_FULL = """id name code content status ticket_Status active_Status priority need_Approval plan_End_At comment_Token created_At updated_At
   approverEntity { user_Name department_Name job_Title_Name }
   created_By { id name } updated_By { id name } owner { id name }
   assignTo { id name departmentName jobtitleName }
@@ -52,8 +51,10 @@ DETAIL_FULL = """id name code content status ticket_Status priority need_Approva
   additionalInfo { key value }
   project_Id project_Name"""
 
-DETAIL_MINIMAL = """id name content status ticket_Status priority plan_End_At comment_Token created_At
+DETAIL_MINIMAL = """id name content status ticket_Status active_Status priority plan_End_At comment_Token created_At
   assignTo { id name } owner { id name } followers { id name } attachments { id name url } additionalInfo { key value }"""
+
+_LOG_NUM_ID_RE = re.compile(r"\b(\d{8,16})\b")
 
 MAX_INITIAL_FETCH = 2500
 MIN_OID_2024 = "659200800000000000000000"  # 2024-01-01T00:00:00Z theo MongoDB ObjectId timestamp
@@ -214,9 +215,10 @@ def sync_task_functions(session: Session, client: HaraworksClient, actor: Princi
                 "project_id": pid,
                 "status": st,
                 "status_label": STATUS_LABELS.get(st, str(st) if st is not None else "Mới"),
-                "closed": st in CLOSED_STATUSES,
+                "closed": compute_is_closed(t.get("active_Status"), st),
                 "priority": pr,
                 "priority_label": PRIORITY_LABELS.get(pr, "") if pr is not None else "",
+                "created_by": str((t.get("created_By") or {}).get("name") or "") if isinstance(t.get("created_By"), dict) else "",
                 "assignee": _assignee_name(t),
                 "approver": _approver_name(t),
                 "plan_start_at": str(t.get("plan_Start_At") or ""),
@@ -280,10 +282,9 @@ def sync_task_functions(session: Session, client: HaraworksClient, actor: Princi
 
 def _fetch_linked_task_builds(client: HaraworksClient, build_id: str) -> list[dict]:
     try:
-        res = client._http.get(
-            f"{client.base}/call/ta_api/tasks/get_task-build_by_taskids",
+        res = client.get_readonly(
+            "/call/ta_api/tasks/get_task-build_by_taskids",
             params={"taskIds": build_id},
-            headers={"cookie": client.cookie, "origin": client.base, "referer": f"{client.base}/task/me", "accept": "application/json"},
         )
         if not res.is_success:
             return []
@@ -380,9 +381,10 @@ def sync_release_builds(session: Session, client: HaraworksClient, actor: Princi
                 "module": mod,
                 "status_code": st_code,
                 "status": st_label,
-                "closed": st_code in CLOSED_STATUSES,
+                "closed": compute_is_closed(t.get("active_Status"), st_code),
                 "priority": pr,
                 "priority_label": PRIORITY_LABELS.get(pr, "") if pr is not None else "",
+                "created_by": str((t.get("created_By") or {}).get("name") or "") if isinstance(t.get("created_By"), dict) else "",
                 "assignee": _assignee_name(t),
                 "approver": _approver_name(t),
                 "version": str(info.get("buildNumber") or ""),
@@ -475,12 +477,19 @@ def check_task_in_builds(session: Session, *, task_id: str = "", title: str = ""
     return {"appBuilds": app_builds, "functionBuilds": fn_builds, "total": len(app_builds) + len(fn_builds)}
 
 
-def get_haraworks_task_detail(client: HaraworksClient, task_id: str) -> dict:
+def _resolve_log_text(raw: str, user_names: dict[str, str]) -> str:
+    if not raw or not user_names:
+        return raw
+    return _LOG_NUM_ID_RE.sub(lambda m: user_names.get(m.group(1), m.group(1)), raw)
+
+
+def get_haraworks_task_detail(client: HaraworksClient, task_id: str, session: Session | None = None) -> dict:
     """Lấy chi tiết đầy đủ của 1 task từ Haraworks (mô tả, ảnh/video/file, task con, lịch sử, bình luận)."""
     tid = str(task_id or "").strip()
     if not ID_RE.match(tid):
         raise AppError("Mã task Haraworks không hợp lệ", code="BAD_ID", status=422)
-    hit = _DETAIL_CACHE.get(tid)
+    cache_key = f"v2:{tid}"
+    hit = _DETAIL_CACHE.get(cache_key)
     if hit and (time.time() - hit[0]) < _DETAIL_TTL:
         return hit[1]
     q = json.dumps(tid)
@@ -526,17 +535,48 @@ def get_haraworks_task_detail(client: HaraworksClient, task_id: str) -> dict:
     def _one(p):
         return {"name": p.get("name") or ""} if isinstance(p, dict) else None
 
-    st = task.get("status") if task.get("status") is not None else task.get("ticket_Status")
+    raw_st = task.get("status") if task.get("status") is not None else task.get("ticket_Status")
+    is_closed = compute_is_closed(task.get("active_Status"), raw_st)
+
+    # Thu thập tập người dùng đã có sẵn trong task/logs/comments + giải mã numeric haraId trong logs (CHỈ ĐỌC GraphQL)
+    seed_users: dict[str, str] = {}
+    _collect_from_task_dict(task, seed_users)
+    for lg in logs or []:
+        if isinstance(lg, dict) and isinstance(lg.get("created_By"), dict):
+            cu = lg["created_By"]
+            if cu.get("id") and cu.get("name"):
+                seed_users.setdefault(str(cu["id"]).strip(), str(cu["name"]).strip())
+    for cm in (comments or {}).get("data") or []:
+        if isinstance(cm, dict):
+            if isinstance(cm.get("created_By"), dict) and cm["created_By"].get("id") and cm["created_By"].get("name"):
+                seed_users.setdefault(str(cm["created_By"]["id"]).strip(), str(cm["created_By"]["name"]).strip())
+            for rp in (cm.get("replies") or {}).get("data") or []:
+                if isinstance(rp, dict) and isinstance(rp.get("created_By"), dict) and rp["created_By"].get("id") and rp["created_By"].get("name"):
+                    seed_users.setdefault(str(rp["created_By"]["id"]).strip(), str(rp["created_By"]["name"]).strip())
+
+    log_user_ids: list[str] = []
+    for lg in logs or []:
+        if not isinstance(lg, dict):
+            continue
+        for cand in (lg.get("value"), *[i.get("value") for i in (lg.get("additional_Info") or []) if isinstance(i, dict)]):
+            s_cand = str(cand or "")
+            if s_cand:
+                log_user_ids.extend(_LOG_NUM_ID_RE.findall(s_cand))
+    log_user_names = resolve_hw_user_ids(session, client, log_user_ids, seed=seed_users)
+
     data = {
         "id": task.get("id"),
         "code": task.get("code") or "",
         "name": task.get("name") or "",
         "description": html_to_text(task.get("content")),
         "description_media": _extract_media(task.get("content")),
-        "status": st,
-        "status_label": STATUS_LABELS.get(st, str(st) if st is not None else ""),
+        "status": raw_st,
+        "status_label": STATUS_LABELS.get(raw_st, str(raw_st) if raw_st is not None else ""),
+        "closed": is_closed,
+        "active_status": task.get("active_Status"),
         "priority": task.get("priority"),
         "priority_label": PRIORITY_LABELS.get(task.get("priority"), "") if task.get("priority") is not None else "",
+        "additional_info": extract_additional_info(task.get("additionalInfo")),
         "plan_end_at": task.get("plan_End_At") or "",
         "created_at": task.get("created_At") or "",
         "updated_at": task.get("updated_At") or "",
@@ -564,11 +604,14 @@ def get_haraworks_task_detail(client: HaraworksClient, task_id: str) -> dict:
         "logs": [
             {
                 "type": lg.get("log_Type"),
-                "value": lg.get("value") or "",
+                "value": _resolve_log_text(str(lg.get("value") or ""), log_user_names),
                 "reason": lg.get("reason") or "",
                 "at": lg.get("created_At") or "",
                 "by": (lg.get("created_By") or {}).get("name") or "" if isinstance(lg.get("created_By"), dict) else "",
-                "info": {str(i.get("key")): i.get("value") for i in (lg.get("additional_Info") or []) if isinstance(i, dict)},
+                "info": {
+                    str(i.get("key")): _resolve_log_text(str(i.get("value")), log_user_names) if i.get("value") is not None else i.get("value")
+                    for i in (lg.get("additional_Info") or []) if isinstance(i, dict)
+                },
             }
             for lg in (logs or []) if isinstance(lg, dict)
         ],
@@ -596,5 +639,5 @@ def get_haraworks_task_detail(client: HaraworksClient, task_id: str) -> dict:
             ],
         },
     }
-    _DETAIL_CACHE[tid] = (time.time(), data)
+    _DETAIL_CACHE[cache_key] = (time.time(), data)
     return data

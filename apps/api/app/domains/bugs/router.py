@@ -23,17 +23,24 @@ class BugItem(BaseModel):
     external_id: str
     source: str
     title: str
+    description: str = ""
     status: int | None
     status_label: str
+    closed: bool = False
     priority: int | None
     priority_label: str
     classification: str
     module_code: str
     project: str = ""
     created_at_ext: dt.datetime | None
+    updated_at_ext: dt.datetime | None = None
+    plan_start_at: str = ""
+    plan_end_at: str = ""
+    created_by: str = ""
     assignee: str
     approver: str
     url: str
+    additional_info: dict[str, str] = {}
 
 
 class BugList(BaseModel):
@@ -45,22 +52,47 @@ def _item(b: Bug, source: str, project_name: str = "", project_ext_id: str = "")
     url = b.url or ""
     if not url and b.external_id and len(b.external_id) == 24:
         url = f"https://tasks.haraworks.vn/task/project/{project_ext_id}/{b.external_id}" if project_ext_id else f"https://tasks.haraworks.vn/task/me/{b.external_id}"
-    return BugItem(id=b.id, external_id=b.external_id, source=source, title=b.title, status=b.status,
-                   status_label=service.STATUS_LABELS.get(b.status, "") if b.status is not None else "", priority=b.priority,
-                   priority_label=service.PRIORITY_LABELS.get(b.priority, "") if b.priority is not None else "",
-                   classification=b.classification, module_code=b.module_code, project=project_name, created_at_ext=b.created_at_ext,
-                   assignee=b.assignee, approver=b.approver, url=url)
+    extra = b.extra if isinstance(b.extra, dict) else {}
+    desc = str(extra.get("description") or extra.get("content") or extra.get("note") or "").strip()
+    ai = service.extract_additional_info(extra.get("additionalInfo"), extra)
+    if not ai["classification"] and b.classification:
+        ai["classification"] = b.classification
+    return BugItem(
+        id=b.id,
+        external_id=b.external_id,
+        source=source,
+        title=b.title,
+        description=desc,
+        status=b.status,
+        status_label=service.STATUS_LABELS.get(b.status, "") if b.status is not None else "",
+        closed=bool(b.is_closed),
+        priority=b.priority,
+        priority_label=service.PRIORITY_LABELS.get(b.priority, "") if b.priority is not None else "",
+        classification=b.classification,
+        module_code=b.module_code,
+        project=project_name,
+        created_at_ext=b.created_at_ext,
+        updated_at_ext=b.updated_at_ext,
+        plan_start_at=str(extra.get("plan_Start_At") or extra.get("planStartAt") or ""),
+        plan_end_at=str(extra.get("plan_End_At") or extra.get("planEndAt") or ""),
+        created_by=service._person(extra.get("created_By")),
+        assignee=b.assignee,
+        approver=b.approver,
+        url=url,
+        additional_info=ai,
+    )
 
 
 @router.get("", response_model=BugList)
-def list_bugs(q: str = "", source: str = "", module: str = "", project: str = "", status: int | None = None,
+def list_bugs(q: str = "", source: str = "", module: str = "", project: str = "", status: str = "",
               closed: str = "", assignee: str = "", approver: str = "", classification: str = "",
-              year: str = "", date_range: str = "", sort: str = "created", limit: int = 50, offset: int = 0,
+              year: str = "", date_range: str = "", date_from: str = "", date_to: str = "", sort: str = "created",
+              limit: int = 50, offset: int = 0,
               _: Principal = Depends(current_principal), session: Session = Depends(get_session)):
     total, rows = service.search_bugs(
         session, q=q, source=source, module=module, project_name=project, status=status,
         closed=closed, assignee=assignee, approver=approver, classification=classification,
-        year=year, date_range=date_range, sort=sort, limit=limit, offset=offset,
+        year=year, date_range=date_range, date_from=date_from, date_to=date_to, sort=sort, limit=limit, offset=offset,
     )
     pids = {b.project_id for b, _ in rows if b.project_id}
     pmap = {p.id: (p.name, p.external_id) for p in session.scalars(select(Project).where(Project.id.in_(pids)))} if pids else {}
@@ -82,6 +114,8 @@ def sync_now(p: Principal = Depends(current_principal), session: Session = Depen
 def meta(_: Principal = Depends(current_principal), session: Session = Depends(get_session)):
     by_source = {c: n for c, n in session.execute(select(BugSource.code, func.count(Bug.id)).join(Bug, Bug.source_id == BugSource.id, isouter=True).group_by(BugSource.code))}
     modules = [m for (m,) in session.execute(select(Bug.module_code).where(Bug.module_code != "").distinct().order_by(Bug.module_code))]
+    if any(m in modules for m in service.DV5S_SUBMODULES) and "DV5S" not in modules:
+        modules = sorted([*modules, "DV5S"])
     projects = [p for (p,) in session.execute(select(Project.name).distinct().order_by(Project.name))]
     assignees = [a for (a,) in session.execute(select(Bug.assignee).where(Bug.assignee != "").distinct().order_by(Bug.assignee))]
     approvers = [a for (a,) in session.execute(select(Bug.approver).where(Bug.approver != "").distinct().order_by(Bug.approver))]

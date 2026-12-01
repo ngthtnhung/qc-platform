@@ -107,9 +107,84 @@ class AnnotationIn(BaseModel):
     body: str = Field(min_length=1, max_length=4000)
 
 
+class LocatorContextIn(BaseModel):
+    locator_context: str = Field("", max_length=120000)
+    raw_codegen: str = Field("", max_length=120000)
+    append: bool = False
+
+
 @router.get("/modules")
 def modules(_: Principal = Depends(current_principal), session: Session = Depends(get_session)):
-    return [{"code": m.code, "name": m.name, "cluster": m.cluster_code, "flows": m.flows} for m in session.scalars(select(Module).order_by(Module.code))]
+    return [
+        {
+            "code": m.code,
+            "name": m.name,
+            "cluster": m.cluster_code,
+            "flows": m.flows,
+            "subsystem_slug": m.subsystem_slug or "",
+            "standard_roles": list(m.standard_roles or []),
+            "locator_context": m.locator_context or "",
+            "has_locator_context": bool((m.locator_context or "").strip()),
+        }
+        for m in session.scalars(select(Module).order_by(Module.code))
+    ]
+
+
+@router.put("/modules/{module_code}/locator-context")
+def save_module_locator_context(
+    module_code: str,
+    body: LocatorContextIn,
+    p: Principal = Depends(require(Perm.APPROVE)),
+    session: Session = Depends(get_session),
+):
+    from app.domains.flows.codegen import clean_codegen_input
+
+    up = module_code.strip().upper()[:40]
+    mod = session.scalar(select(Module).where(Module.code == up))
+    if mod is None:
+        mod = Module(code=up, name=up)
+        session.add(mod)
+        session.flush()
+
+    next_ctx = (body.locator_context or "").strip()
+    cleaning_summary: dict[str, Any] = {}
+    if (body.raw_codegen or "").strip():
+        cleaned = clean_codegen_input(body.raw_codegen)
+        snippet_parts = []
+        if cleaned.get("start_url"):
+            snippet_parts.append(f"// Start URL: {cleaned['start_url']}")
+        if cleaned.get("context_notes"):
+            snippet_parts.append(cleaned["context_notes"])
+        if cleaned.get("cleaned_code"):
+            snippet_parts.append(cleaned["cleaned_code"])
+        cleaned_text = "\n".join(x for x in snippet_parts if x).strip()
+        if cleaned_text:
+            next_ctx = f"{next_ctx}\n\n{cleaned_text}".strip() if next_ctx else cleaned_text
+        cleaning_summary = {
+            "raw_lines": cleaned.get("raw_line_count", 0),
+            "cleaned_lines": cleaned.get("cleaned_line_count", 0),
+            "start_url": cleaned.get("start_url", ""),
+        }
+
+    if body.append and (mod.locator_context or "").strip() and next_ctx:
+        mod.locator_context = f"{mod.locator_context.strip()}\n\n// --- Bổ sung ---\n{next_ctx}"
+    else:
+        mod.locator_context = next_ctx
+
+    log_audit(
+        session,
+        p,
+        "MODULE_LOCATOR_CONTEXT_SAVE",
+        resource_type="module",
+        resource_id=up,
+        after={"length": len(mod.locator_context or ""), "append": body.append},
+    )
+    return {
+        "code": mod.code,
+        "locator_context": mod.locator_context or "",
+        "has_locator_context": bool((mod.locator_context or "").strip()),
+        "cleaning_summary": cleaning_summary,
+    }
 
 
 @router.get("/rules", response_model=RuleList)

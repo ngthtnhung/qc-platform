@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, apiForm, ApiError, type SourceItem } from "@/lib/api";
+import { expandModuleSelection, MultiSelect, withDv5sOption } from "@/components/ListControls";
 import { SourceViewerModal } from "@/components/SourceViewerModal";
 import { formatDateBadge, getModuleColor, syncModuleColorsFromServer, type ModuleDef } from "@/lib/ui-prefs";
 
@@ -70,6 +71,7 @@ function UploadForm({
   onDone: () => void;
 }) {
   const [name, setName] = useState("");
+  const [nameEdited, setNameEdited] = useState(false);
   const [mod, setMod] = useState("");
   const [url, setUrl] = useState("");
   const file = useRef<HTMLInputElement>(null);
@@ -79,19 +81,21 @@ function UploadForm({
     e.preventDefault();
     const f = file.current?.files?.[0];
     if (!f) return;
+    const effectiveName = name.trim() || f.name;
     void run(async () => {
       const form = new FormData();
       form.append("kind", kind);
-      form.append("title", name);
+      form.append("title", effectiveName);
       form.append("module", mod.trim().toUpperCase());
       form.append("external_url", url);
       form.append("file", f);
       const r = await apiForm<IngestOut>("/sources/upload", form);
       setName("");
+      setNameEdited(false);
       setUrl("");
       if (file.current) file.current.value = "";
       onDone();
-      return r.duplicate ? r.note : `Đã nạp ${r.passages} đoạn trích (ngày ${r.version}).`;
+      return r.duplicate ? r.note : `Đã nạp thành công nguồn “${effectiveName}”.`;
     });
   }
 
@@ -102,8 +106,16 @@ function UploadForm({
       <div className="grid-2">
         <ModuleSelect id={`${kind}-mod`} value={mod} onChange={setMod} modules={modules} required />
         <div>
-          <label htmlFor={`${kind}-t`}>Tên nguồn *</label>
-          <input id={`${kind}-t`} value={name} onChange={(e) => setName(e.target.value)} required placeholder="Vd: Spec Nghỉ phép" />
+          <label htmlFor={`${kind}-t`}>Tên nguồn (mặc định lấy tên tệp)</label>
+          <input
+            id={`${kind}-t`}
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              setNameEdited(Boolean(e.target.value.trim()));
+            }}
+            placeholder="Để trống sẽ tự động lấy tên tệp tải lên..."
+          />
         </div>
         <div style={{ gridColumn: "1 / -1" }}>
           <label htmlFor={`${kind}-u`}>Link gốc (tùy chọn)</label>
@@ -111,7 +123,19 @@ function UploadForm({
         </div>
       </div>
       <label htmlFor={`${kind}-f`}>Chọn tệp ({accept}) *</label>
-      <input id={`${kind}-f`} type="file" accept={accept} ref={file} required />
+      <input
+        id={`${kind}-f`}
+        type="file"
+        accept={accept}
+        ref={file}
+        required
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f && !nameEdited) {
+            setName(f.name);
+          }
+        }}
+      />
       <div style={{ marginTop: 12 }}>
         <button className="primary" type="submit">Nạp tài liệu</button>
       </div>
@@ -247,7 +271,7 @@ export default function SourcesPage() {
   const [tab, setTab] = useState<"list" | "ba_doc" | "figma" | "code_wiki">("list");
   const [items, setItems] = useState<SourceItem[]>([]);
   const [modules, setModules] = useState<ModuleDef[]>([]);
-  const [filterMod, setFilterMod] = useState("");
+  const [filterMods, setFilterMods] = useState<string[]>([]);
   const [filterKind, setFilterKind] = useState("");
   const [q, setQ] = useState("");
   const [viewing, setViewing] = useState<SourceItem | null>(null);
@@ -268,8 +292,10 @@ export default function SourcesPage() {
 
   const load = useCallback(() => {
     const qs = new URLSearchParams();
-    if (filterMod) qs.set("module", filterMod);
     if (filterKind) qs.set("kind", filterKind);
+    const expandedMods = expandModuleSelection(filterMods);
+    if (expandedMods.length > 0) qs.set("module", expandedMods.join(","));
+    if (q.trim()) qs.set("q", q.trim());
     api<{ items: SourceItem[] }>(`/sources?${qs.toString()}`)
       .then((r) => {
         // Ẩn Task Function khỏi danh sách Quản lý nguồn rule vì đã lấy trực tiếp từ danh sách Task Function
@@ -282,9 +308,12 @@ export default function SourcesPage() {
         syncModuleColorsFromServer(r.items);
       })
       .catch(() => undefined);
-  }, [filterMod, filterKind]);
+  }, [filterKind, filterMods, q]);
 
-  useEffect(load, [load]);
+  useEffect(() => {
+    const t = setTimeout(() => load(), q.trim() ? 220 : 0);
+    return () => clearTimeout(t);
+  }, [load, q]);
 
   function openEdit(s: SourceItem) {
     setEditing(s);
@@ -340,7 +369,8 @@ export default function SourcesPage() {
     load();
   }
 
-  const shown = items.filter((s) => !q.trim() || `${s.title} ${s.module || ""} ${s.kind_label}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const modFilterOptions = useMemo(() => withDv5sOption(modules.map((m) => m.code)), [modules]);
+  const shown = items;
 
   return (
     <div>
@@ -400,16 +430,17 @@ export default function SourcesPage() {
               className="grow"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Tìm tên nguồn rule, mã module..."
+              placeholder="Tìm từ khóa theo tên nguồn hoặc nội dung bên trong tài liệu..."
             />
-            <select style={{ width: 190 }} value={filterMod} onChange={(e) => setFilterMod(e.target.value)}>
-              <option value="">Tất cả Module</option>
-              {modules.map((m) => (
-                <option key={m.code} value={m.code}>
-                  [{m.code}]{m.name && m.name !== m.code ? ` — ${m.name}` : ""}
-                </option>
-              ))}
-            </select>
+            <div style={{ width: 210 }}>
+              <MultiSelect
+                options={modFilterOptions}
+                value={filterMods}
+                onChange={setFilterMods}
+                placeholder="Tất cả Module"
+                autoExpandDv5s
+              />
+            </div>
             <select style={{ width: 190 }} value={filterKind} onChange={(e) => setFilterKind(e.target.value)}>
               <option value="">Tất cả loại nguồn</option>
               <option value="ba_doc">Tài liệu BA</option>
@@ -424,14 +455,13 @@ export default function SourcesPage() {
                 <th>Module</th>
                 <th>Loại</th>
                 <th>Tên nguồn rule</th>
-                <th>Ngày thêm / cập nhật</th>
+                <th>Ngày thêm</th>
                 <th>Hành động</th>
               </tr>
             </thead>
             <tbody>
               {shown.map((s) => {
                 const modColor = s.module ? getModuleColor(s.module) : "";
-                const latest = s.versions[0];
                 const imgCount = s.meta?.images?.length || 0;
                 return (
                   <tr key={s.id}>
@@ -462,7 +492,7 @@ export default function SourcesPage() {
                       )}
                     </td>
                     <td>
-                      <span className="badge date">{latest?.label || formatDateBadge(s.updated_at || s.created_at)}</span>
+                      <span className="badge date">{formatDateBadge(s.created_at) || "-"}</span>
                     </td>
                     <td>
                       <div className="row" style={{ gap: 6 }}>

@@ -10,13 +10,55 @@ from urllib.parse import urlparse
 
 MAX_LEN = {"text": 200, "multiline": 5000, "list": 1000, "file": 400, "number": 40, "date": 40, "select": 200}
 MAX_PARAMS = 30
-MAX_SCRIPT = 20000
+MAX_SCRIPT = 40000
 # Cho phép chữ hoa: dữ liệu thật của bản Node có khóa như "Tab_kiem_tra"; script đã duyệt tham chiếu đúng tên khóa nên KHÔNG được đổi tên
 KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,30}$")
 FILE_ID_RE = re.compile(r"^(f_[a-z0-9]{8,24}|[0-9a-f-]{36})$")  # mã file cũ hoặc UUID file mới
 FORBIDDEN = re.compile(
     r"\b(require|process|child_process|eval|Function|globalThis|constructor|__proto__|setInputFiles|setFiles|filechooser)\b|\bimport\s*\(|\bfs\."
 )
+
+
+def _strip_js_comments(script: str) -> str:
+    """Loại bỏ comment // và /* */ khỏi JS (giữ nguyên chuỗi) để comment mô tả bước test không bị khớp nhầm từ cấm."""
+    out: list[str] = []
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        nxt = script[i + 1] if i + 1 < n else ""
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = script[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(script[i + 1])
+                    i += 2
+                    continue
+                if c == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (script[i] == "*" and script[i + 1] == "/"):
+                if script[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def script_sha(script: str) -> str:
@@ -29,7 +71,8 @@ def validate_script(script) -> list[str]:
         return ["Thiếu script"]
     if len(script) > MAX_SCRIPT:
         errs.append(f"Script quá dài (tối đa {MAX_SCRIPT} ký tự)")
-    if FORBIDDEN.search(script):
+    stripped = _strip_js_comments(script)
+    if FORBIDDEN.search(stripped):
         errs.append("Script dùng cú pháp bị cấm (require, process, import(), eval, Function, constructor, fs, setInputFiles). "
                     "Chỉ dùng page, ctx, step, assert, pickOption, attachFiles, openPopup, expectDownload.")
     return errs

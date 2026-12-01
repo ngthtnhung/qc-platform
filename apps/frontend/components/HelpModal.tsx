@@ -96,14 +96,15 @@ const HELP_TABS: HelpTab[] = [
   },
   {
     key: "automation",
-    label: "Tác vụ tự động · Ghi luồng · Runner",
-    title: "Kiểm thử tự động Playwright (/automation · /flows · /runners)",
+    label: "Kho Test Case & Thực thi Auto",
+    title: "Quy trình Test Case AI & Thực thi Automation (/test-cases · /automation · /runners)",
     summary:
-      "Tạo, ghi lại thao tác và chạy kịch bản kiểm thử tự động trên Chrome thật qua Host Runner (hoặc Docker Runner).",
+      "Kết hợp mô hình TestRail (Bug/Function → AI Test Case → AI Commented Script gắn từng bước) và Testmo (Active Sources, biểu đồ Pass/Fail, liên kết nguồn lỗi).",
     steps: [
-      "Runner (/runners): Tạo một Runner loại Host để lấy token (rn_..., chỉ hiện 1 lần), sau đó chạy lệnh node dist/index.js trong thư mục apps/runner-agent trên máy Windows của bạn.",
-      "Ghi luồng (/flows): Chạy lệnh node dist/recorder.js với biến QC_RECORD_URL, thao tác trên trình duyệt (mật khẩu không bao giờ bị ghi), đóng trình duyệt rồi tải file recording.json lên trang Ghi luồng để sinh kịch bản tự động.",
-      "Tác vụ tự động (/automation): Xem danh sách kịch bản kèm nhãn Module và ngày tạo. Bấm “Chi tiết” để chỉnh tham số, bấm “Kích hoạt vX” cho phiên bản code muốn dùng rồi bấm “Xếp hàng chạy” (hoặc đặt lịch chạy định kỳ).",
+      "Bước 1 — AI Tạo Test Case từ Bug / Task Function (/test-cases): Mở bất kỳ Bug hoặc Task Function nào và bấm “✨ AI Tạo Test Case” (hoặc chọn trực tiếp trong Kho Test Case). AI đối chiếu cả mô tả và BA/Wiki Rule để đề xuất danh sách Test Case có từng bước Hành động / Dữ liệu / Kết quả kỳ vọng.",
+      "Bước 2 — AI Sinh Script ánh xạ 1-1 từng bước Test: Mở 1 Test Case trong Studio và bấm “✨ AI Sinh Test Script” (có thể đính kèm Selector/Codegen mẫu dùng chung của Module). Code sinh ra có comment // Bước 1..N rõ ràng và tô màu vị trí các tham số ctx.val() để bạn thêm/xóa/sửa lựa chọn hoặc chat tinh chỉnh tiếp với AI.",
+      "Bước 3 — Thực thi & Theo dõi Active Sources (/automation): Bảng ACTIVE SOURCES hiển thị 20 lượt chạy gần nhất (xanh/đỏ) của từng Module, tổng lượt chạy và thời gian MM:SS. Khi bấm Chạy kịch bản, bạn chọn bất kỳ tài khoản Staging nào muốn test mà không bị khóa cứng bởi vai trò.",
+      "Runner (/runners): Tạo Host Runner lấy token rn_... và chạy node dist/index.js trên máy Windows để thực thi script Playwright trên Chrome thật.",
     ],
   },
   {
