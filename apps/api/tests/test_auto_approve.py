@@ -64,3 +64,13 @@ def test_toggle_api_is_per_user_and_audited(client, session):
     assert r.status_code == 200 and r.json()["auto_approve_assistant_code"] is True
     assert session.scalars(select(AuditLog).where(AuditLog.action == "AUTO_APPROVE_TOGGLE")).all()
     assert client.patch("/api/v1/auth/me", json={"auto_approve_assistant_code": "yes"}).status_code == 422
+
+
+def test_resubmitting_same_pending_code_after_enabling_switch_approves_it(session):
+    qc = make_qc(session, "qclate")
+    t = _task(session, qc)
+    cv1, auto1 = service.submit_assistant_code(session, task=t, script=STEP + "\n// v2", for_user=qc)
+    assert auto1 is False and cv1.status == "PENDING"
+    qc.auto_approve_assistant_code = True  # QC bật công tắc sau đó
+    cv2, auto2 = service.submit_assistant_code(session, task=t, script=STEP + "\n// v2", for_user=qc)
+    assert auto2 is True and cv2.id == cv1.id and cv2.status == "APPROVED"

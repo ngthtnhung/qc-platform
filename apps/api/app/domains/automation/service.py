@@ -169,7 +169,11 @@ def submit_assistant_code(session: Session, *, task: AutomationTask, script: str
     """Trợ lý cập nhật code THEO YÊU CẦU của một QC. Luôn tạo phiên bản origin=ai + yêu cầu duyệt (có audit).
     Nếu QC đó đã chủ động bật công tắc `auto_approve_assistant_code` thì yêu cầu được ghi nhận là QC đó đã duyệt trước; ngược lại chờ QC bấm duyệt.
     Trả về (phiên bản, đã_tự_duyệt)."""
-    cv = add_code_version(session, task=task, script=script, requester=AI_PRINCIPAL, origin="ai", note=note or f"Cập nhật theo yêu cầu của {for_user.username}")
+    # Cùng code đã nộp trước đó và còn chờ duyệt (ví dụ nộp trước khi QC bật công tắc): dùng lại, không tạo bản trùng
+    cv = session.scalar(select(CodeVersion).where(CodeVersion.task_id == task.id, CodeVersion.sha256 == rules.script_sha(script),
+                                                  CodeVersion.status == "PENDING", CodeVersion.origin == "ai"))
+    if cv is None:
+        cv = add_code_version(session, task=task, script=script, requester=AI_PRINCIPAL, origin="ai", note=note or f"Cập nhật theo yêu cầu của {for_user.username}")
     req = session.scalar(select(ApprovalRequest).where(ApprovalRequest.subject_type == "automation_code_version",
                                                        ApprovalRequest.subject_id == str(cv.id), ApprovalRequest.status == "PENDING"))
     if for_user.auto_approve_assistant_code and for_user.is_active and req is not None:
