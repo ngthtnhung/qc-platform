@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { api, ApiError, waitJob } from "@/lib/api";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { HelpModal } from "@/components/HelpModal";
+import { Icon } from "@/components/Icon";
 import { QaPetWidget, type HwNotiItem, type PetPulse } from "@/components/QaPetWidget";
 import { ChillMusicWidget, ClockTimerWidget } from "@/components/TopbarTools";
 import { formatDateBadge, getTheme, setTheme } from "@/lib/ui-prefs";
@@ -234,8 +235,14 @@ function Shell({ children }: { children: ReactNode }) {
               {syncMsg.ok ? "Đã đồng bộ" : "Lỗi đồng bộ"}
             </span>
           )}
-          <button className="sm" onClick={() => void syncAll()} disabled={syncing} title="Đồng bộ tất cả dữ liệu Bug, Task Function và Build từ Haraworks">
-            {syncing ? "Đang đồng bộ…" : "Đồng bộ"}
+          <button
+            className="icon-btn"
+            onClick={() => void syncAll()}
+            disabled={syncing}
+            aria-label="Đồng bộ"
+            title={syncing ? "Đang đồng bộ…" : "Đồng bộ tất cả dữ liệu Bug, Task Function và Build từ Haraworks"}
+          >
+            <span className={syncing ? "spin" : undefined} style={{ display: "inline-flex" }}><Icon name="sync" /></span>
           </button>
           <button
             type="button"

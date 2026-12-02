@@ -18,6 +18,7 @@ import {
   type TestStep,
 } from "@/lib/api";
 import { ScriptEditor } from "@/components/ScriptEditor";
+import { Icon } from "@/components/Icon";
 import { LiveRunModal } from "@/components/LiveRunModal";
 import { getModuleColor } from "@/lib/ui-prefs";
 import { parseStepsFromScript } from "@/lib/steps";
@@ -1576,7 +1577,10 @@ function TestCasesContent() {
                                 {isExp ? "Thu gọn" : "Xem"} {caseN} test case
                               </button>
                               {t.folder_id && folderMap[t.folder_id] && <span className="badge">{folderMap[t.folder_id].name}</span>}
-                              {t.section && <span className="badge">{t.section}</span>}
+                              {t.section &&
+                                t.section.trim().toLowerCase() !== (t.folder_id ? folderMap[t.folder_id]?.name || "" : "").trim().toLowerCase() && (
+                                  <span className="badge">{t.section}</span>
+                                )}
                               {t.source?.title && (
                                 <span className="badge ai" style={{ whiteSpace: "normal", textAlign: "left" }}>
                                   {t.source.kind === "bug" ? "Bug:" : t.source.kind === "function" ? "Task Function:" : "Nguồn:"}{" "}
@@ -1609,28 +1613,43 @@ function TestCasesContent() {
                           </td>
                           <td style={{ whiteSpace: "nowrap" }}>
                             <div className="row" style={{ gap: 5, flexWrap: "nowrap", alignItems: "center" }}>
-                              <button type="button" className="sm primary" style={NOWRAP} onClick={() => void openStudio(t)}>
-                                {t.has_script ? "Studio" : "Sinh script"}
+                              <button
+                                type="button"
+                                className="icon-btn primary"
+                                title={t.has_script ? "Mở Studio (sửa script)" : "Sinh script"}
+                                aria-label={t.has_script ? "Mở Studio" : "Sinh script"}
+                                onClick={() => void openStudio(t)}
+                              >
+                                <Icon name="edit" />
                               </button>
                               {t.automation_mode !== "MANUAL" && (t.runnable || t.has_script) && (
                                 <button
                                   type="button"
-                                  className="sm"
-                                  style={NOWRAP}
+                                  className="icon-btn"
                                   title="Chạy ngay và xem log thời gian thực"
+                                  aria-label="Chạy script"
                                   onClick={() => void quickRunTask(t)}
                                 >
-                                  Chạy
+                                  <Icon name="play" />
                                 </button>
                               )}
                               <button
                                 type="button"
-                                className="sm"
-                                style={NOWRAP}
+                                className="icon-btn"
                                 title="Nhân bản luồng"
+                                aria-label="Nhân bản luồng"
                                 onClick={() => void duplicateTaskTo(t.id, t.module_code, t.folder_id || null)}
                               >
-                                Nhân bản
+                                <Icon name="copy" />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn danger"
+                                title="Xóa script / luồng này"
+                                aria-label="Xóa luồng"
+                                onClick={() => void deleteTaskConfirm(t)}
+                              >
+                                <Icon name="trash" />
                               </button>
                             </div>
                           </td>

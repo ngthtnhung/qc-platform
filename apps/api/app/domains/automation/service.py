@@ -287,6 +287,9 @@ def create_task(
         clean_policy["test_prefix"] = "[AI TEST]"
 
     up_mod = module_code.strip().upper()[:40]
+    # Test case của Dịch vụ 5 sao (mã TC-DV5S-…) luôn thuộc module DV5S, kể cả khi chạy trên MAINT/SCM/IOT.
+    if (case_code or "").strip().upper().startswith("TC-DV5S-"):
+        up_mod = "DV5S"
     resolved_code = (case_code or "").strip().upper()[:40] or next_case_code(session, up_mod)
     resolved_section = (section or "").strip()[:120]
 

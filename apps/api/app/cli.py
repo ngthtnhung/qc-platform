@@ -133,6 +133,45 @@ def cmd_dedupe_automation(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_regroup_dv5s(args: argparse.Namespace) -> int:
+    """Đưa mọi tác vụ mã TC-DV5S-… (kể cả luồng đã gộp chạy trên MAINT/SCM/IOT) về module DV5S, cùng cây thư mục."""
+    from sqlalchemy import select
+
+    from app.domains.automation.models import AutomationTask, TestFolder
+
+    def mirror(s, fid):
+        """Trả về thư mục tương ứng trong DV5S (cùng tên, cùng chuỗi cha); tạo nếu chưa có."""
+        src = s.get(TestFolder, fid)
+        if src is None or src.module_code == "DV5S":
+            return fid
+        parent = mirror(s, src.parent_id) if src.parent_id else None
+        found = s.scalar(select(TestFolder).where(TestFolder.module_code == "DV5S", TestFolder.name == src.name,
+                                                  TestFolder.parent_id.is_(None) if parent is None else TestFolder.parent_id == parent))
+        if found is None:
+            found = TestFolder(name=src.name, module_code="DV5S", parent_id=parent, sort_order=src.sort_order)
+            s.add(found)
+            s.flush()
+        return found.id
+
+    moved = 0
+    with session_scope() as s:
+        for t in s.scalars(select(AutomationTask).where(AutomationTask.status == "active", AutomationTask.case_code.ilike("TC-DV5S-%"))):
+            if t.module_code == "DV5S":
+                continue
+            old = t.module_code
+            t.module_code = "DV5S"
+            if t.folder_id:
+                t.folder_id = mirror(s, t.folder_id)
+            moved += 1
+            print(f"  - {t.case_code} {t.name[:60]}: {old} -> DV5S")
+        if args.apply:
+            s.commit()
+        else:
+            s.rollback()
+    print(("[ÁP DỤNG] " if args.apply else "[CHẠY KHÔ] ") + f"{moved} tác vụ")
+    return 0
+
+
 def cmd_submit_code(args: argparse.Namespace) -> int:
     """Trợ lý nộp code mới cho một tác vụ THEO YÊU CẦU của một QC. Tự duyệt chỉ khi QC đó đã bật công tắc ở trang Tài khoản."""
     import uuid as _uuid
@@ -202,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--legacy-db")
     a.add_argument("--apply", action="store_true")
     a.set_defaults(fn=cmd_import_automation)
+    rg = sub.add_parser("regroup-dv5s")
+    rg.add_argument("--apply", action="store_true")
+    rg.set_defaults(fn=cmd_regroup_dv5s)
     d = sub.add_parser("dedupe-automation")
     d.add_argument("--apply", action="store_true")
     d.set_defaults(fn=cmd_dedupe_automation)

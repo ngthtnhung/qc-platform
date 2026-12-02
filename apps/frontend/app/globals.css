@@ -220,6 +220,11 @@ button.danger:hover:not(:disabled) { background: var(--bad-soft); }
 button.sm, .btn.sm { padding: 3px 10px; min-height: 28px; font-size: 12px; }
 button.primary, .btn.primary, button.danger, .btn.danger { font-weight: 500; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* Nút chỉ có biểu tượng: vuông, đều nhau */
+button.icon-btn, .btn.icon-btn { width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; }
+button.icon-btn.primary { color: #ffffff; }
+@keyframes qc-spin { to { transform: rotate(360deg); } }
+.spin { animation: qc-spin 0.9s linear infinite; }
 
 input, textarea, select {
   font: inherit;
@@ -1645,11 +1650,19 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 5%, transparent); }
 }
 .noti-popover-list {
   max-height: 440px;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
 .noti-row {
+  /* Nút toàn cục có min-height/nowrap/co lại: gây chữ đè lên nhau khi danh sách cuộn */
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+  justify-content: flex-start;
+  white-space: normal;
+  overflow: hidden;
   width: 100%;
   border: 0;
   border-bottom: 1px solid var(--line);

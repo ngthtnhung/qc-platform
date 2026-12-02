@@ -562,6 +562,9 @@ def set_params(task_id: uuid.UUID, body: ParamsIn, p: Principal = Depends(requir
 def retire_task(task_id: uuid.UUID, p: Principal = Depends(require(Perm.APPROVE)), session: Session = Depends(get_session)):
     t = _get_task(session, task_id)
     t.status = "retired"
+    # Xóa luồng: các test case từng dùng script của luồng này trở về mục "Chưa gắn luồng" (không bị xóa theo)
+    for c in session.scalars(select(AutomationTask).where(AutomationTask.flow_task_id == t.id)):
+        c.flow_task_id = None
     log_audit(session, p, "AUTOMATION_TASK_RETIRE", resource_type="automation_task", resource_id=str(t.id))
 
 
@@ -794,7 +797,7 @@ def _ex_out(e: Execution, task: AutomationTask | None = None, account_name: str 
     elif task is not None:
         d["case_code"] = task.case_code or ""
         d["task_name"] = task.name
-        d["module_code"] = (e.target_module or task.module_code or "").upper()
+        d["module_code"] = (task.module_code or e.target_module or "").upper()
         d["source"] = dict(task.source or {})
     return d
 
@@ -827,7 +830,7 @@ def list_executions(
     out = []
     for e in rows:
         t = tmap.get(e.task_id)
-        eff_mod = ((e.target_module or (t.module_code if t else "")) or "").strip().upper()
+        eff_mod = (((t.module_code if t else "") or e.target_module) or "").strip().upper()
         if mod_up and eff_mod != mod_up:
             continue
         out.append(_ex_out(e, task=t, account_name=amap.get(e.account_id, "")))
@@ -897,7 +900,7 @@ def automation_overview(_: Principal = Depends(current_principal), session: Sess
         ep = e.params or {}
         if (t and t.legacy_id == service.SYSTEM_LOGIN_LEGACY_ID) or (ep.get("__keep_open") is not None and ep.get("target_url")) or ep.get("__target_url"):
             continue
-        mod_c = ((e.target_module or (t.module_code if t else "")) or "GEN").strip().upper()
+        mod_c = (((t.module_code if t else "") or e.target_module) or "GEN").strip().upper()
         execs_by_mod[mod_c].append(e)
 
     all_mod_codes = sorted(set(cases_by_mod.keys()) | set(execs_by_mod.keys()))
